@@ -1,5 +1,5 @@
 """
-Unit Tests for AI Maintenance Agent, Fallback, Database, and Human Approval
+Database persistence and human approval workflow
 ===========================================================================
 """
 
@@ -7,8 +7,6 @@ import pytest
 import os
 from pathlib import Path
 from agent.schemas import AnomalyEvent, MaintenanceRecommendation, ApprovalDecision
-from agent.fallback_engine import DeterministicFallbackEngine
-from agent.maintenance_agent import MaintenanceAgent
 from database.repository import DatabaseRepository
 
 
@@ -16,49 +14,6 @@ from database.repository import DatabaseRepository
 def temp_db(tmp_path):
     db_file = tmp_path / "test_pdm.db"
     return DatabaseRepository(db_path=db_file)
-
-
-def test_deterministic_fallback_engine():
-    event = AnomalyEvent(
-        event_id="evt_test_001",
-        recording_id="rec_test_089",
-        original_timestamp="2022-01-07T03:00:16",
-        rpm=1140.0,
-        anomaly_score=0.25,
-        severity="HIGH",   # severity is now assigned by the alarm layer; the engine adopts it
-        extracted_features={
-            "RMS": 2.1,
-            "Kurtosis": 3.7,
-            "Crest_Factor": 4.9,
-            "Peak_to_Peak": 19.5
-        }
-    )
-    rec = DeterministicFallbackEngine.generate_recommendation(event)
-    assert rec.event_id == "evt_test_001"
-    assert rec.recommended_priority in ["HIGH", "CRITICAL"]
-    assert rec.source == "DETERMINISTIC_FALLBACK"
-    assert len(rec.suggested_inspection_steps) >= 3
-    assert rec.requires_immediate_shutdown is False
-    assert "Uncertainty" in rec.uncertainty_and_limitations or len(rec.uncertainty_and_limitations) > 10
-
-
-def test_maintenance_agent_graceful_fallback():
-    # Force agent to use fallback by providing dummy instance with no keys
-    agent = MaintenanceAgent()
-    agent.gemini_key = ""
-    agent.openai_key = ""
-    
-    event = AnomalyEvent(
-        event_id="evt_test_002",
-        recording_id="rec_test_090",
-        original_timestamp="2022-01-08T02:00:00",
-        rpm=1135.0,
-        anomaly_score=0.18,
-        extracted_features={"RMS": 1.9, "Kurtosis": 3.4, "Crest_Factor": 4.6, "Peak_to_Peak": 17.0}
-    )
-    rec = agent.generate_recommendation(event)
-    assert rec.status == "PENDING"
-    assert rec.source == "DETERMINISTIC_FALLBACK"
 
 
 def test_database_and_approval_workflow(temp_db):

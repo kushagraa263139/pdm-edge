@@ -1,185 +1,114 @@
 """
-Main Entry Point & Orchestrated Demonstration Launcher
-======================================================
-Industrial Predictive Maintenance and Agentic Decision Support System
+PdM Edge - Industrial Predictive Maintenance & Agentic Decision Support
+=======================================================================
+Single entry point.
+
+  python main.py serve      [--host 127.0.0.1] [--port 8000] [--autostart]   API + dashboard + live pipeline
+  python main.py demo       [--steps 30] [--start 80] [--db outputs/demo/demo.db]   headless end-to-end replay (scratch DB only)
+  python main.py validate   OPC UA pipeline validation report (promotion gate evidence)
+  python main.py train      retrain the envelope health model on train.mat (frozen protocol)
+  python main.py evaluate   re-run the frozen SCA evaluation
+  python main.py test       run the automated test suite
 """
 
-import sys
-import os
-import time
-import asyncio
 import argparse
+import asyncio
 import logging
+import os
+import sys
 from pathlib import Path
 
-# Add project root to path
-root_dir = Path(__file__).resolve().parent
-if str(root_dir) not in sys.path:
-    sys.path.insert(0, str(root_dir))
-
-from config.settings import settings
-from dataset.loader import SCADatasetLoader
-from sensor_simulator.simulator import SensorSimulator
-from industrial_protocol.opcua_server import IndustrialOPCUAServer
-from industrial_protocol.opcua_client import IndustrialOPCUAClient
-from edge.edge_processor import EdgeProcessor
-from database.repository import DatabaseRepository
-from agent.schemas import ApprovalDecision
-
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-logger = logging.getLogger("MainPDMOrchestrator")
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 
-async def run_end_to_end_demo(num_recordings: int = 8):
-    """
-    Executes a complete end-to-end orchestrated demonstration:
-    Simulator -> OPC UA Server -> OPC UA Client -> Edge Processor ->
-    Feature Extraction -> Isolation Forest -> Anomaly Event ->
-    AI Maintenance Agent -> Human Approval -> SQLite Audit Trail.
-    """
-    print("\n" + "=" * 75)
-    print("INDUSTRIAL AGENTIC PREDICTIVE MAINTENANCE SYSTEM: LIVE DEMONSTRATION")
-    print("=" * 75)
-    print(f"Asset: {settings.MACHINE_ID} ({settings.ASSET_NAME})")
-    print(f"Component: {settings.COMPONENT_NAME} (Bearing: {settings.BEARING_DESIGNATION_PAPER})")
-    print(f"Sampling: {settings.NOMINAL_SAMPLING_RATE} Hz | 16,384 Samples (2.0s duration)")
-    print(f"OPC UA Protocol: {settings.OPCUA_ENDPOINT}")
-    print("=" * 75 + "\n")
-    
-    # 1. Initialize Database
-    print("[Phase 1/5] Initializing SQLite database and audit trail...")
-    db = DatabaseRepository()
-    processor = EdgeProcessor(db_repository=db)
-    print(f"  Database connected at: {settings.DATABASE_PATH}\n")
-    
-    # 2. Start OPC UA Server
-    print("[Phase 2/5] Initializing and starting OPC UA Server...")
-    server = IndustrialOPCUAServer()
-    await server.init()
-    await server.start()
-    print(f"  OPC UA Server active on {settings.OPCUA_ENDPOINT}\n")
-    
-    # 3. Connect OPC UA Client
-    print("[Phase 3/5] Connecting Edge OPC UA Client...")
-    client = IndustrialOPCUAClient()
-    await client.connect(retry_count=5, retry_delay=1.0)
-    print("  Edge Client connected to pump telemetry nodes.\n")
-    
-    # 4. Initialize Simulator
-    print(f"[Phase 4/5] Loading real Case 4 dataset and streaming {num_recordings} recordings...")
-    loader = SCADatasetLoader(settings.TRAIN_MAT_PATH, settings.TEST_MAT_PATH)
-    sim = SensorSimulator(loader, mode="transition_demo")
-    print(f"  Simulator loaded transition sequence ({sim.total_recordings} total recordings available).\n")
-    
-    generated_recommendation_id = None
-    
+def serve(host: str, port: int, autostart: bool) -> None:
+    import uvicorn
+    if autostart:
+        os.environ["PDM_AUTOSTART"] = "true"
+    from config.settings import settings
+    print(f"PdM Edge on http://{host}:{port}  (database: {settings.DATABASE_PATH})")
+    uvicorn.run("server.api:app", host=host, port=port, log_level="info")
+
+
+async def demo(steps: int, start: int, db_path: Path) -> None:
+    """Headless replay through the real OPC UA simulator -> edge -> alarms -> agent, on a scratch DB."""
+    from config.settings import settings
+    from database.repository import DatabaseRepository
+    from server.runtime import Runtime
+
+    if db_path.resolve() == Path(settings.DATABASE_PATH).resolve():
+        raise SystemExit("Refusing to run the demo against the production database; pass --db <scratch path>.")
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db = DatabaseRepository(db_path=db_path)
+    rt = Runtime(db, endpoint="opc.tcp://127.0.0.1:4845/freeopcua/demo/", agent_background=False)
+    rt.sim._current_index = start
+    await rt.start()
+    print(f"Demo database: {db_path}\nPrimary: {rt.processor.primary.name}  Shadow: {[s.name for s in rt.processor.shadows]}")
+    print("Source: HISTORICAL REPLAY of SCA Case 4 test.mat through the OPC UA simulator\n")
     try:
-        for step in range(1, num_recordings + 1):
-            rec = sim.get_next_recording()
-            if rec is None:
+        for _ in range(steps):
+            try:
+                pub = await rt.step()
+            except ValueError as e:
+                print(e)
                 break
-                
-            print("-" * 75)
-            print(f"Step {step}/{num_recordings}: Publishing Recording '{rec.recording_id}'")
-            print(f"  Timestamp: {rec.timestamp} | RPM: {rec.rpm:.1f} | Replay label (not sent to edge): {rec.ground_truth_label}")
-            
-            # Step A: Publish through OPC UA
-            await server.publish_recording(rec)
-            
-            # Step B: Read via OPC UA Client
-            telemetry = await client.read_telemetry()
-            
-            # Step C: Edge Processor (Validation, Feature Extraction, Inference, Event, Agent)
-            res = processor.process_telemetry(telemetry)
-            # Replay evaluation annotation: joined by recording id from the dataset,
-            # never transmitted over OPC UA.
-            db.set_ground_truth(rec.recording_id, rec.ground_truth_label)
-            
-            if not res["success"]:
-                print(f"  [INVALID] {res['status']}: {res['error']}")
-            else:
-                feats, inf = res["features"], res["inference"]
-                print(f"  Time-domain: RMS={feats['RMS']:.4f} m/s² | Kurtosis={feats['Kurtosis']:.4f}")
-                print(f"  PRIMARY {inf['model_name']} v{inf['model_version']}: score={inf['anomaly_score']:.4f} "
-                      f"(threshold {inf['threshold']:.3f}) -> {inf['predicted_condition']}")
-                for sh in res["shadow"]:
-                    print(f"  shadow  {sh['model_name']} v{sh['model_version']}: score={sh['score']:.4f} "
-                          f"(threshold {sh['threshold']:.3f}) -> {'ANOMALY' if sh['is_anomaly'] else 'NORMAL'}")
-            for t in res["alarm_transitions"]:
-                print(f"  [ALARM {t['transition']}] {t['alarm_id']} severity={t.get('severity')}")
-            rec_info = res.get("recommendation")
-            if rec_info:
-                print(f"  [AGENT] {rec_info['recommended_priority']} via {rec_info['source']}: {rec_info['summary']}")
-
-            await asyncio.sleep(0.3)
-            
-        # 5. Human-in-the-Loop Approval Demo
-        print("\n" + "=" * 75)
-        print("[Phase 5/5] Human-in-the-Loop Decision Support & Audit Trail")
-        print("=" * 75)
-        
-        pending_recs = db.get_pending_recommendations()
-        print(f"Pending recommendations in queue: {len(pending_recs)}")
-        
-        if pending_recs:
-            sample_rec = pending_recs[0]
-            print(f"\nSimulating Maintenance Engineer Review for Recommendation #{sample_rec['id']}:")
-            print(f"  Target Recording: {sample_rec['recording_id']} (Anomaly Score: {sample_rec['anomaly_score']:.4f})")
-            print(f"  [SIMULATED REVIEW] A scripted demo reviewer accepts the recommendation...")
-            
-            approval = ApprovalDecision(
-                recommendation_id=sample_rec["id"],
-                decision="ACCEPT",
-                reviewer="DEMO_SCRIPT (simulated reviewer)",
-                comments="High kurtosis and crest factor confirmed. Vibration technician dispatched with handheld probe."
-            )
-            db.save_approval(approval)
-            print(f"  Decision Recorded: ACCEPTED by {approval.reviewer} at {approval.decision_timestamp}")
-            print(f"  Audit trail entry successfully committed to SQLite database.")
-            
-        print("\n" + "=" * 75)
-        print("DEMONSTRATION RUN COMPLETED SUCCESSFULLY!")
-        print("=" * 75)
-        print("All data has been persisted to the SQLite database:")
-        print(f"  Location: {settings.DATABASE_PATH}")
-        print("\nTo explore the interactive dashboard:")
-        print("  streamlit run dashboard/app.py")
-        print("  or: python main.py --mode dashboard")
-        print("=" * 75 + "\n")
-        
+            for _ in range(100):
+                await asyncio.sleep(0.05)
+                if rt.latest and rt.latest["recording_id"] == pub["recording_id"]:
+                    break
+            v = rt.latest
+            if not v["valid"]:
+                print(f"{v['recording_id']:<12} {v['measurement_ts'][:10]}  INVALID: {v['error']}")
+                continue
+            p = v["primary"]
+            sh = v["shadow"][0] if v["shadow"] else None
+            line = (f"{v['recording_id']:<12} {v['measurement_ts'][:10]}  primary {p['anomaly_score']:6.2f}/{p['threshold']:.2f} "
+                    f"{'ANOMALY' if p['is_anomaly'] else 'normal ':7}")
+            if sh:
+                line += f"  shadow {sh['score']:+.3f} {'ANOMALY' if sh['is_anomaly'] else 'normal'}"
+            print(line)
+        alarms = rt.processor.alarms.list_alarms()
+        print(f"\nAlarms: {len(alarms)}")
+        for a in alarms:
+            print(f"  {a['id']} {a['alarm_type']} {a['state']} severity={a['severity']} detections={a['n_detections']}/{a['n_observations']}")
+        for r in db.query("SELECT id, version, status, priority, confidence, requires_engineer_review, source FROM recommendations ORDER BY created_at"):
+            print(f"  recommendation {r['id']} v{r['version']} {r['status']} {r['priority']} confidence={r['confidence']} "
+                  f"review={'yes' if r['requires_engineer_review'] else 'no'} ({r['source']})")
+        print("\nNo approvals are written by the demo. Review recommendations in the dashboard (python main.py serve, with DATABASE_PATH set to this file).")
     finally:
-        await client.disconnect()
-        await server.stop()
+        await rt.stop()
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Industrial Predictive Maintenance System Launcher")
-    parser.add_argument(
-        "--mode",
-        choices=["demo", "server", "edge", "simulator", "dashboard", "test"],
-        default="demo",
-        help="Execution mode (default: demo)"
-    )
-    parser.add_argument("--steps", type=int, default=8, help="Number of recordings to stream in demo mode")
-    args = parser.parse_args()
-    
-    if args.mode == "demo":
-        asyncio.run(run_end_to_end_demo(num_recordings=args.steps))
-    elif args.mode == "server":
-        import scripts.run_opcua_server as srv
-        asyncio.run(srv.main())
-    elif args.mode == "simulator":
-        import scripts.run_simulator as sim_runner
-        asyncio.run(sim_runner.main())
-    elif args.mode == "edge":
-        import scripts.run_edge_client as edge_runner
-        asyncio.run(edge_runner.main())
-    elif args.mode == "dashboard":
-        import scripts.run_dashboard as dash_runner
-        dash_runner.main()
-    elif args.mode == "test":
+def main() -> None:
+    ap = argparse.ArgumentParser(description="PdM Edge launcher")
+    sub = ap.add_subparsers(dest="mode")
+    s = sub.add_parser("serve"); s.add_argument("--host", default="127.0.0.1"); s.add_argument("--port", type=int, default=8000)
+    s.add_argument("--autostart", action="store_true", help="start the historical replay immediately")
+    d = sub.add_parser("demo"); d.add_argument("--steps", type=int, default=30); d.add_argument("--start", type=int, default=80)
+    d.add_argument("--db", type=Path, default=ROOT / "outputs" / "demo" / "demo.db")
+    for m in ("validate", "train", "evaluate", "test"):
+        sub.add_parser(m)
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    if a.mode in (None, "serve"):
+        serve(getattr(a, "host", "127.0.0.1"), getattr(a, "port", 8000), getattr(a, "autostart", False))
+    elif a.mode == "demo":
+        asyncio.run(demo(a.steps, a.start, a.db))
+    elif a.mode == "validate":
+        import runpy
+        runpy.run_path(str(ROOT / "scripts" / "validate_pipeline.py"), run_name="__main__")
+    elif a.mode == "train":
+        from ml.train_health_model import main as train_main
+        train_main()
+    elif a.mode == "evaluate":
+        from ml.evaluate_sca import main as eval_main
+        eval_main(dry_run=False)
+    elif a.mode == "test":
         import pytest
-        sys.exit(pytest.main(["-v", "tests"]))
+        sys.exit(pytest.main(["-q", str(ROOT / "tests")]))
 
 
 if __name__ == "__main__":

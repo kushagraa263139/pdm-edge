@@ -30,7 +30,7 @@ Root
  └── Objects
       └── IndustrialPlant (Namespace Index: 2)
            └── Pump_01
-                ├── Status                  (String: 'NORMAL' | 'FAULT' | 'STANDBY')
+                ├── Status                  (String: 'RUNNING' | 'STOPPED')  — operating state only; never a fault label
                 ├── RPM                     (Double: e.g. 1100.5)
                 ├── Timestamp               (String: ISO 8601 UTC)
                 ├── RecordingID             (String: e.g. 'test_089')
@@ -38,7 +38,8 @@ Root
                 ├── VibrationSampleCount    (Int32: 16384)
                 ├── SensorHealth            (String: 'OK' | 'DEGRADED')
                 ├── DataQuality             (String: 'GOOD' | 'UNCERTAIN')
-                └── VibrationPayload        (ByteString: IEEE 754 Binary Buffer)
+                ├── VibrationPayload        (ByteString: IEEE 754 Binary Buffer)
+                └── SequenceNumber          (UInt32: snapshot sequence lock; odd = update in progress)
 ```
 
 ---
@@ -57,6 +58,14 @@ await node_vibration_payload.write_value(
 )
 ```
 
+### Consistent snapshots (sequence lock)
+The server increments `SequenceNumber` to an odd value before writing a recording and to the next even value after the
+payload is written. The edge client reads the counter, reads all data nodes in **one** batched `Read`, then reads the
+counter again; an odd value or a change means a torn read and the client retries. New data is detected by a changed even
+counter, so the edge needs no knowledge of the simulator. Telemetry nodes are not writable by clients.
+
+Ground-truth labels are never part of the information model: a sensor cannot know whether its bearing is faulty.
+
 ### Binary Deserialization (Client-Side)
 ```python
 payload_bytes = await node_vibration_payload.read_value()
@@ -65,12 +74,10 @@ payload_bytes = await node_vibration_payload.read_value()
 raw_signal = np.frombuffer(payload_bytes, dtype=np.float64)
 ```
 
-### Quantitative Advantages on CPU-Based Edge Devices
 
-| Metric | Naive 16,384 Scalar Nodes | ByteString Binary Transfer (Implemented) | Improvement Factor |
-|---|---|---|---|
-| **Server Address Space Nodes** | 16,392 nodes | 10 nodes | **1,600× reduction** |
-| **Network Payloads per Recording** | 16,384 variables | 1 single ByteString | **16,384× fewer requests** |
-| **Transfer Size on Wire** | ~1.8 MB (with node ID overhead) | ~128.5 KB (raw binary + minimal header) | **14× bandwidth efficiency** |
-| **Edge CPU Deserialization Time** | ~450 ms (parsing XML/JSON/Node list) | **0.18 ms (`np.frombuffer`)** | **2,500× faster** |
-| **Memory Allocation Overhead** | Fragmented per-variable heap objects | Single contiguous memory buffer | **Zero heap fragmentation** |
+The scalar-node alternative was not implemented or benchmarked in this project; the advantage of one ByteString over
+16,384 scalar nodes is qualitative (one read, one contiguous buffer, `np.frombuffer` deserialisation). The end-to-end
+validation (`scripts/validate_pipeline.py`) verified that every waveform arrives bit-identical (SHA-256) over OPC UA.
+
+**Security:** the prototype runs with security mode None (no certificates, no user authentication). A deployment must
+configure `Basic256Sha256` Sign&Encrypt with X.509 certificates and user tokens.

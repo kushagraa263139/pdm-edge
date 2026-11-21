@@ -15,12 +15,14 @@ import matplotlib.dates as mdates
 from datetime import datetime, timedelta
 
 def main():
-    diagnostics_dir = os.path.join("outputs", "diagnostics")
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    v1 = os.path.join(root, "outputs", "v1")
+    diagnostics_dir = os.path.join(v1, "diagnostics")
     os.makedirs(diagnostics_dir, exist_ok=True)
     
     # 1. Load CSV files
-    train_path = os.path.join("outputs", "train_features.csv")
-    test_path = os.path.join("outputs", "test_predictions.csv")
+    train_path = os.path.join(v1, "train_features.csv")
+    test_path = os.path.join(v1, "test_predictions.csv")
     
     train_df = pd.read_csv(train_path)
     test_df = pd.read_csv(test_path)

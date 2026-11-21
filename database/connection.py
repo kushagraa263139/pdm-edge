@@ -16,9 +16,10 @@ def get_db_connection(db_path: Path = settings.DATABASE_PATH) -> sqlite3.Connect
     """Returns a SQLite connection with dictionary-like row factory."""
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=15.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 15000;")
     return conn
 
 
@@ -167,6 +168,65 @@ def _upgrade_v2(cursor) -> None:
     """)
     for t in ("alarm_events", "alarm_observations", "governance_events"):
         _append_only(cursor, t)
+    _upgrade_v3(cursor)
+
+
+def _upgrade_v3(cursor) -> None:
+    """Schema v3: tool-using agent runs/steps, versioned recommendations, recommendation workflow log."""
+    for col, ddl in (("version", "INTEGER DEFAULT 1"), ("parent_id", "TEXT"), ("confidence", "TEXT"),
+                     ("requires_engineer_review", "INTEGER DEFAULT 0"), ("escalation_reason", "TEXT"),
+                     ("agent_run_id", "TEXT"), ("hypotheses_json", "TEXT"), ("evidence_json", "TEXT"),
+                     ("reviewer_feedback", "TEXT")):
+        _add_column(cursor, "recommendations", col, ddl)
+    cursor.executescript("""
+    CREATE TABLE IF NOT EXISTS runtime_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS agent_runs (
+        id TEXT PRIMARY KEY,
+        alarm_id TEXT,
+        trigger TEXT NOT NULL,               -- OPENED | ESCALATED | REOPENED | RESOLVED | REVISION_REQUESTED | MAINTENANCE_VERIFIED
+        trigger_recording_id TEXT,
+        engine TEXT NOT NULL,                -- OFFLINE | GEMINI | OPENAI
+        status TEXT NOT NULL,                -- RUNNING | COMPLETED | ESCALATED | FAILED
+        confidence TEXT,
+        conclusion TEXT,
+        recommendation_id TEXT,
+        error TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_runs_alarm ON agent_runs(alarm_id);
+
+    CREATE TABLE IF NOT EXISTS agent_steps (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        step_type TEXT NOT NULL,             -- TRIGGER | TOOL | ANALYSIS | DRAFT | VERIFY | REVISE | ESCALATE | ACTION
+        name TEXT,
+        input_json TEXT,
+        output_json TEXT,
+        summary TEXT NOT NULL,
+        ok INTEGER DEFAULT 1,
+        duration_ms REAL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_steps_run ON agent_steps(run_id, seq);
+
+    CREATE TABLE IF NOT EXISTS recommendation_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        recommendation_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,            -- CREATED | SUPERSEDED | REVIEW_DECISION | WORKFLOW_COMPLETED | NOTE
+        actor TEXT NOT NULL,
+        details_json TEXT,
+        created_at TEXT NOT NULL
+    );
+    """)
+    for t in ("agent_steps", "recommendation_events"):
+        _append_only(cursor, t)
 
 
 def init_database(db_path: Path = settings.DATABASE_PATH):
@@ -275,6 +335,8 @@ def init_database(db_path: Path = settings.DATABASE_PATH):
     CREATE INDEX IF NOT EXISTS idx_recommendations_status ON recommendations(status);
     """
     
+    # WAL: concurrent readers (API) while the edge worker and agent thread write.
+    cursor.execute("PRAGMA journal_mode=WAL;")
     cursor.executescript(schema_sql)
 
     # --- Integrity upgrades (idempotent; also applied to pre-existing databases) ---

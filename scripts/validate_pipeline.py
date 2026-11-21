@@ -57,7 +57,7 @@ async def run(recs, primary: str, workdir: Path):
     shadows = [n for n in (IF_NAME, ENV_NAME) if n != primary]
     proc.registry._set_roles(primary, shadows, "VALIDATION_SCRIPT", {"reason": "scratch validation run"})
     proc.reload_engines()
-    assert proc.agent.external_route() is None, "external LLM must be disabled during validation"
+    assert proc.dispatcher.agent.llm.route() is None, "external LLM must be disabled during validation"
 
     server = IndustrialOPCUAServer(endpoint=ENDPOINT); await server.init(); await server.start()
     client = IndustrialOPCUAClient(endpoint=ENDPOINT); await client.connect(retry_count=5, retry_delay=0.5)

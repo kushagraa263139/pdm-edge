@@ -1,104 +1,58 @@
-# Industrial Predictive Maintenance & Agentic Decision Support Architecture
+# Architecture
 
-## 1. System Overview & Philosophy
-
-Modern industrial predictive maintenance (PdM) often fails when treating anomaly detection as an isolated data science exercise. A production-grade system requires bridging the gap between high-frequency machine vibration and executive maintenance actions.
-
-This architecture demonstrates a complete **End-to-End Edge-to-Agent Framework** structured around three distinct evolutionary levels of machine intelligence:
+One Python process (FastAPI + asyncio) hosts the live pipeline, the agent worker, the HTTP API and the built dashboard. SQLite is the system of record. No message broker, no microservices. The edge pipeline can also run as separate processes over a real network (`scripts/run_simulator.py` + `scripts/run_edge_client.py`).
 
 ```mermaid
 flowchart LR
-    A["Predictive Intelligence<br>(Isolation Forest)<br><i>'Something is abnormal'</i>"] --> B["Prescriptive Intelligence<br>(Decision Engine)<br><i>'What should be done'</i>"]
-    B --> C["Agentic Intelligence<br>(Autonomous Assistant)<br><i>'Coordinating Evidence & Approvals'</i>"]
+  subgraph Plant side
+    SIM[Replay simulator<br/>SCA Case 4 test.mat<br/>historical, labelled as such] --> SRV[OPC UA server<br/>Pump_01 model<br/>ByteString waveform + sequence lock]
+  end
+  subgraph Edge runtime (server/runtime.py)
+    CLI[OPC UA client<br/>atomic snapshot, reconnect] --> VAL[Validation<br/>length / fs / NaN / flat-line]
+    VAL --> P[Primary engine<br/>envelope health model v2]
+    VAL --> S[Shadow engine<br/>Isolation Forest v1]
+    P --> AM[Alarm manager<br/>2-of-3 open, 5 normals resolve,<br/>escalate / reopen / close]
+    VAL -- invalid --> AM
+    AM -- OPENED / ESCALATED / REOPENED / RESOLVED --> AG[Maintenance agent<br/>background worker]
+  end
+  SRV -- opc.tcp --> CLI
+  AG -- read-only tools --> DB[(SQLite<br/>append-only audit tables)]
+  P & S & AM --> DB
+  KB[(knowledge/*.md<br/>BM25)] --> AG
+  DB --> API[FastAPI /api + SSE /api/stream]
+  API --> UI[React dashboard<br/>frontend/dist]
+  UI -- signed human actions --> API
+  API --> GOV[Services: approvals, alarm ack/close,<br/>maintenance, baselines, model registry]
+  GOV --> DB
 ```
 
-### Definitions & Intelligence Hierarchy
-1. **Predictive Intelligence:** Unsupervised statistical isolation of anomalous machine vibration using time-domain signal processing and machine learning (Isolation Forest). Detects *that* the physical asset is deviating from its learned healthy envelope.
-2. **Prescriptive Intelligence:** Translates statistical anomalies into physical engineering actions (e.g., checking lubrication, acoustic demodulation, infrared thermography). Specifies *what* corrective inspections should be performed and assigns appropriate priority.
-3. **Agentic Intelligence:** Synthesizes multi-source context (vibration metrics, rotational speed, operational history, component geometry limitations), reasons about uncertainty, distinguishes measured facts from speculative hypotheses, and coordinates the human approval workflow before logging immutable audit records.
+## Layers
 
----
+| Layer | Module | Responsibility |
+|---|---|---|
+| Data source | `dataset/loader.py`, `sensor_simulator/simulator.py` | Replays the 107 SCA Case 4 test recordings in time order; replay stops at the end of the record. |
+| Industrial protocol | `industrial_protocol/` | OPC UA server/client; 16,384 float64 samples as one ByteString; sequence-locked consistent snapshots; no labels on the wire. |
+| Edge acquisition | `server/runtime.py` | Detects new snapshots, reconnects with back-off, processes on a dedicated worker thread, persists replay position, test-only fault injection. |
+| Signal processing | `edge/signal_validator.py`, `edge/feature_extractor.py`, `edge/envelope.py` | Validation; v1 time-domain features; order-normalised envelope indicators over a fixed 7-band bank. |
+| Models | `ml/engines.py`, `ml/health_model.py` | One `InferenceEngine` interface; each engine checks its own input contract and declares score direction and threshold. |
+| Model governance | `ml/registry.py`, `ml/baseline_manager.py` | Primary/shadow roles, gated promotion and rollback; maintenance-gated, four-eyes baseline versions with SHA-256 integrity. |
+| Condition assessment | `edge/alarm_manager.py` | Persistent, de-duplicated alarm episodes plus sensor data-quality alarms. |
+| Agent | `agent/` | Tool-using investigation workflow (see `docs/agent.md`). |
+| Persistence | `database/` | SQLite in WAL mode; current-state tables plus append-only logs enforced by triggers. |
+| API / UI | `server/api.py`, `server/services.py`, `frontend/` | REST + SSE; all state changes go through `Services` into the authoritative component. |
 
-## 2. End-to-End Data Flow Architecture
+## Key guarantees and where they are enforced
 
-The data pipeline progresses from sensor acquisition to human sign-off without ever giving the AI agent direct actuator control over industrial machinery:
+| Guarantee | Enforcement |
+|---|---|
+| Labels never reach inference or the agent | Not on the OPC UA model; `EdgeProcessor` raises `LabelLeakageError`; replay labels are stored only as evaluation annotations, never in the live path (E2E test asserts no label in any live recording). |
+| Envelope model drives alarms; IF is shadow | `ModelRegistry` roles; alarm window filters by the primary model; shadow failures are logged and never affect primary. |
+| Model failures isolated | Contract violations and engine exceptions mark the recording invalid (`CONTRACT_VIOLATION` / `INFERENCE_ERROR`); no fake score is stored. |
+| Alarm rules authoritative | Only `AlarmManager` changes alarm state; the agent has no code path to it. |
+| No automatic re-baselining | `BaselineManager`: verified maintenance, ≥ 30 healthy post-maintenance recordings, QC, approval by a second person. |
+| Immutable audit trail | Triggers block UPDATE/DELETE on `approvals`, `alarm_events`, `alarm_observations`, `governance_events`, `agent_steps`, `recommendation_events`. |
+| Offline-first | External LLM only with `EXTERNAL_LLM_ENABLED=true` + explicit provider + key; dashboard fonts and assets are bundled (no CDN). |
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Sim as Sensor Simulator (Case 4 Replay)
-    participant OPC as OPC UA Server (asyncua)
-    participant Client as Edge Client & Validator
-    participant Ext as Feature Extractor
-    participant ML as Isolation Forest Model
-    participant Agent as AI Maintenance Agent
-    participant DB as SQLite Audit Trail
-    participant Human as Maintenance Engineer (Dashboard)
+## Data model (main tables)
 
-    Sim->>OPC: Publish 2s Recording (16,384 samples via ByteString)
-    OPC->>Client: Ingest Telemetry & Unpack Waveform
-    Client->>Client: Validate Signal Length (16,384) & Rate (8,192 Hz)
-    Client->>Ext: Demean & Extract RMS, Kurtosis, Crest Factor, P2P
-    Ext->>ML: Evaluate 4D Feature Vector
-    ML-->>Client: Anomaly Score (-decision_function) & Prediction
-    Client->>DB: Persist Recording, Features & Inference
-    alt Score > 0.0 (Anomaly Detected)
-        Client->>Client: Generate AnomalyEvent (JSON)
-        Client->>DB: Persist AnomalyEvent
-        Client->>Agent: Request Decision Support Recommendation
-        Agent->>Agent: Reason on Evidence & Synthesize Inspection Steps
-        Agent->>DB: Persist MaintenanceRecommendation (Status: PENDING)
-        DB-->>Human: Alert Rendered in Streamlit UI
-        Human->>DB: Review Evidence & Submit Decision (ACCEPT / REJECT)
-        DB-->>DB: Update Status & Commit Immutable Audit Record
-    else Score <= 0.0 (Normal)
-        Client->>DB: Log Normal Operation
-    end
-```
-
----
-
-## 3. Component Breakdown
-
-### A. Sensor Simulator (`sensor_simulator/`)
-- Replays authentic high-frequency vibration recordings from Mendeley Data SCA Case 4.
-- 16,384 samples per recording at 8,192 Hz (2.0-second duration).
-- Exposes flexible playback modes:
-  - `transition_demo`: Replays normal operations (Recordings 85–88) transitioning into inner raceway fault onset (Recordings 89–98).
-  - `healthy_only`: Normal operating days (Label 0).
-  - `faulty_only`: Fault episode days (Label 1).
-  - `chronological`: Complete timeline from September 2021 to January 2022.
-
-### B. Industrial Communication Layer (`industrial_protocol/`)
-- Built with `asyncua` following IEC 62541 standards.
-- Exposes the `IndustrialPlant/Pump_01` namespace.
-- High-efficiency binary transfer: sends 16,384 float64 samples as a single 128 KB `ByteString`, eliminating the memory and protocol overhead of 16,384 individual scalar nodes.
-
-### C. Edge Processing Layer (`edge/`)
-- **Signal Validator (`signal_validator.py`):** Ensures sample count equals 16,384, sampling frequency equals 8,192 Hz, and checks for non-finite values (NaN/Inf) or flatline signals.
-- **Feature Extractor (`feature_extractor.py`):** Demeans the raw waveform and computes 4 time-domain scalar features:
-  - RMS (Broadband kinetic energy)
-  - Pearson Kurtosis ($fisher=False$, Gaussian $\approx 3.0$)
-  - Crest Factor ($\max(|x|) / \max(\text{RMS}, 10^{-12})$)
-  - Peak-to-Peak Amplitude ($\max(x) - \min(x)$)
-
-### D. Machine Learning Inference Engine (`ml/`)
-- Pretrained `IsolationForest` (300 estimators) fitted exclusively on 122 post-replacement healthy recordings.
-- Scoring Convention: $\text{Anomaly Score} = -\text{decision\_function}(X)$.
-  - Score $\le 0.0 \implies$ `NORMAL`
-  - Score $> 0.0 \implies$ `ANOMALY`
-- Output contract versioned under Version 1.0.0.
-
-### E. AI Maintenance Agent & Fallback Engine (`agent/`)
-- Ingests structured `AnomalyEvent` objects.
-- Queries Google Gemini or OpenAI with strict JSON schemas.
-- If no external API keys are configured, the **`DeterministicFallbackEngine`** executes locally, applying deterministic vibration engineering rules.
-- **Safety Boundary:** Strictly decision-support. Never attempts direct machine control.
-
-### F. Human-in-the-Loop & Audit Trail (`database/`)
-- SQLite database (`database/pdm_system.db`) tracking:
-  - Machines, Recordings, Extracted Features, Inferences, Anomaly Events, Recommendations, and Approvals.
-- Full auditable traceability: Who reviewed the event, when it was approved or rejected, and technical comments.
-
-### G. Interactive Dashboard (`dashboard/`)
-- Streamlit application displaying real-time machine KPI metrics, interactive 16,384-sample waveform viewer, historical anomaly timeline, pending approval queues, and complete audit history.
+`recordings`, `features`, `inferences` (role PRIMARY/SHADOW, variant = baseline version), `envelope_indicators`, `alarms`, `alarm_observations`*, `alarm_events`*, `anomaly_events` (condition events that trigger the agent), `agent_runs`, `agent_steps`*, `recommendations` (versioned, with parent link), `recommendation_events`*, `approvals`*, `maintenance_records`, `baseline_versions`, `governance_events`*, `runtime_state`, `system_logs`. (* = append-only.)

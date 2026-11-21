@@ -1,0 +1,30 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+html, body {
+  background: #0b0f14;
+}
+body {
+  font-feature-settings: "cv11", "ss01", "ss03";
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2a3744 transparent;
+}
+::selection {
+  background: rgba(45, 212, 191, 0.25);
+}
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Grid/flex children must be allowed to shrink below their content width; otherwise a wide
+   table forces its column (and the whole page) wider than the viewport on small screens.
+   Tables scroll inside their own panel instead. */
+.grid > * {
+  min-width: 0;
+}

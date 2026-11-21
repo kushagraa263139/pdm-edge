@@ -10,16 +10,18 @@ Guarantees:
   mark the recording invalid instead of producing a score.
 - Shadow engines are scored and stored for comparison but never drive alarms; a shadow
   failure never affects the primary path.
-- The agent is called once per alarm transition (OPENED / ESCALATED / REOPENED),
-  not once per anomalous recording.
+- The agent is dispatched once per alarm transition (OPENED / ESCALATED / REOPENED
+  investigate; RESOLVED follow-up), never once per anomalous recording. Agent failures
+  are recorded by the agent and never affect alarm processing.
 """
 
 import logging
 import uuid
 from typing import Any, Dict, List, Optional
 
-from agent.maintenance_agent import MaintenanceAgent
-from agent.schemas import AnomalyEvent, MaintenanceRecommendation
+from agent.dispatcher import AgentDispatcher
+from agent.orchestrator import MaintenanceAgent
+from agent.schemas import AnomalyEvent
 from config.settings import settings
 from database.repository import DatabaseRepository
 from edge.alarm_manager import BEARING, AlarmManager
@@ -32,7 +34,7 @@ from ml.registry import ModelRegistry
 logger = logging.getLogger(__name__)
 
 FORBIDDEN_KEYS = {"ground_truth_label", "label", "labels", "fault_label"}
-AGENT_TRANSITIONS = {"OPENED", "ESCALATED", "REOPENED"}
+AGENT_TRANSITIONS = {"OPENED", "ESCALATED", "REOPENED", "RESOLVED"}
 
 
 class LabelLeakageError(ValueError):
@@ -41,12 +43,12 @@ class LabelLeakageError(ValueError):
 
 class EdgeProcessor:
     def __init__(self, db_repository: Optional[DatabaseRepository] = None,
-                 maintenance_agent: Optional[MaintenanceAgent] = None,
+                 dispatcher: Optional[AgentDispatcher] = None,
                  validator: Optional[SignalValidator] = None,
                  asset_id: str = settings.MACHINE_ID):
         self.db = db_repository or DatabaseRepository()
         self.validator = validator or SignalValidator()
-        self.agent = maintenance_agent or MaintenanceAgent()
+        self.dispatcher = dispatcher or AgentDispatcher(MaintenanceAgent(self.db, asset_id))
         self.registry = ModelRegistry(self.db)
         self.alarms = AlarmManager(self.db)
         self.asset_id = asset_id
@@ -78,6 +80,9 @@ class EdgeProcessor:
             primary_res = self.primary.predict(signal, fs, rpm, self.asset_id)
         except ContractViolation as e:
             return self._invalid(base, "CONTRACT_VIOLATION", str(e))
+        except Exception as e:  # model failure: isolate it, never crash the pipeline or record a fake score
+            logger.exception("Primary engine %s failed on %s", self.primary.name, rec_id)
+            return self._invalid(base, "INFERENCE_ERROR", f"{self.primary.name}: {type(e).__name__}: {e}")
 
         shadow_res: List[InferenceResult] = []
         for eng in self.shadows:
@@ -101,10 +106,16 @@ class EdgeProcessor:
         p = primary_res.to_dict()
         transitions = self.alarms.observe(self.asset_id, rec_id, ts, p, valid=True)
 
-        event, recommendation = None, None
+        event, agent_runs = None, []
         for t in transitions:
             if t["transition"] in AGENT_TRANSITIONS and t.get("alarm_type", BEARING) == BEARING:
-                event, recommendation = self._consult_agent(t, rec_id, ts, rpm, primary_res, shadow_res, features)
+                event_id = None
+                if t["transition"] != "RESOLVED":
+                    event = self._condition_event(t, rec_id, ts, rpm, primary_res, shadow_res, features)
+                    event_id = event.event_id
+                run = self.dispatcher.submit(trigger=t["transition"], alarm_id=t["alarm_id"], event_id=event_id,
+                                             recording_id=rec_id)
+                agent_runs.append(run or {"status": "QUEUED", "trigger": t["transition"], "alarm_id": t["alarm_id"]})
 
         return {
             "success": True, "status": "OK", "recording_id": rec_id, "timestamp": ts, "rpm": rpm,
@@ -118,7 +129,7 @@ class EdgeProcessor:
             "is_anomaly": primary_res.is_anomaly,
             "alarm_transitions": transitions,
             "event": event.model_dump() if event else None,
-            "recommendation": recommendation.model_dump() if recommendation else None,
+            "agent_runs": agent_runs,
         }
 
     # ------------------------------------------------------------------
@@ -135,21 +146,17 @@ class EdgeProcessor:
         return {"success": False, "status": status, "recording_id": rec_id, "error": err,
                 "is_anomaly": False, "alarm_transitions": transitions}
 
-    def _consult_agent(self, t: Dict, rec_id: str, ts: str, rpm: float, primary: InferenceResult,
-                       shadows: List[InferenceResult], features: Dict[str, float]):
-        alarm = self.alarms.get_alarm(t["alarm_id"])
+    def _condition_event(self, t: Dict, rec_id: str, ts: str, rpm: float, primary: InferenceResult,
+                         shadows: List[InferenceResult], features: Dict[str, float]) -> AnomalyEvent:
+        """Persist the structured condition event that triggers an agent investigation."""
         env = next((r for r in [primary] + shadows if r.model_name == EnvelopeHealthEngine.name), None)
         evidence = {
-            "alarm": {k: alarm[k] for k in ("id", "state", "severity", "first_recording_id", "first_measurement_ts",
-                                            "n_observations", "n_detections", "reopen_count", "peak_score")},
             "transition": t["transition"],
             "primary_model": {"name": primary.model_name, "version": primary.model_version,
-                              "score": primary.score, "threshold": primary.threshold,
-                              "score_direction": primary.score_direction},
+                              "score": primary.score, "threshold": primary.threshold},
             "shadow_models": [{"name": r.model_name, "version": r.model_version, "score": r.score,
                                "threshold": r.threshold, "is_anomaly": r.is_anomaly} for r in shadows],
-            "time_domain_features": features,
-            "rpm": rpm,
+            "time_domain_features": features, "rpm": rpm,
         }
         if env is not None:
             evidence["envelope"] = {k: env.details.get(k) for k in
@@ -161,12 +168,4 @@ class EdgeProcessor:
             anomaly_score=primary.score, threshold=primary.threshold, extracted_features=features,
             severity=t["severity"], evidence=evidence, alarm_id=t["alarm_id"], transition=t["transition"])
         self.db.save_anomaly_event(event)
-        try:
-            rec: MaintenanceRecommendation = self.agent.generate_recommendation(event)
-            rec.alarm_id = t["alarm_id"]
-            self.db.save_recommendation(rec)
-            return event, rec
-        except Exception as e:
-            logger.error(f"Maintenance agent failed for alarm {t['alarm_id']}: {e}")
-            self.db.log_system_message("EdgeProcessor", "ERROR", f"agent {t['alarm_id']}: {e}")
-            return event, None
+        return event

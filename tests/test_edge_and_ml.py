@@ -8,7 +8,6 @@ import numpy as np
 from config.settings import settings
 from edge.signal_validator import SignalValidator
 from edge.feature_extractor import EdgeFeatureExtractor
-from ml.inference_engine import MLInferenceEngine
 
 
 def test_signal_validator_valid():
@@ -63,21 +62,14 @@ def test_feature_extraction_properties():
     assert np.isclose(features["Peak_to_Peak"], 4.0, atol=0.05)
 
 
-def test_ml_inference_loading_and_prediction():
-    engine = MLInferenceEngine()
-    assert engine.model is not None
-    
-    # Typical healthy feature vector: RMS ~ 1.5, Kurtosis ~ 3.0, Crest ~ 4.1, P2P ~ 12.0
-    healthy_vec = np.array([[1.5, 3.0, 4.1, 12.0]])
-    inf_healthy = engine.predict(healthy_vec)
-    assert "anomaly_score" in inf_healthy
-    assert "is_anomaly" in inf_healthy
-    assert inf_healthy["is_anomaly"] is False
-    assert inf_healthy["predicted_condition"] == "NORMAL"
-    
-    # Obvious anomalous feature vector: RMS = 10.0, Kurtosis = 8.0, Crest = 9.0, P2P = 80.0
-    anom_vec = np.array([[10.0, 8.0, 9.0, 80.0]])
-    inf_anom = engine.predict(anom_vec)
-    assert inf_anom["is_anomaly"] is True
-    assert inf_anom["predicted_condition"] == "ANOMALY"
-    assert inf_anom["anomaly_score"] > 0.0
+def test_isolation_forest_engine_contract_and_direction():
+    from ml.engines import ContractViolation, IsolationForestEngine
+    engine = IsolationForestEngine()
+    rng = np.random.default_rng(0)
+    healthy = rng.normal(0, 1.5, 16384)
+    r = engine.predict(healthy, 8192.0, 1100.0, "PUMP_01")
+    assert r.score_direction == "higher_is_more_anomalous" and r.is_anomaly == (r.score > r.threshold)
+    spiky = healthy.copy(); spiky[::400] += 40.0
+    assert engine.predict(spiky, 8192.0, 1100.0, "PUMP_01").score > r.score
+    with pytest.raises(ContractViolation):
+        engine.predict(healthy, 4096.0, 1100.0, "PUMP_01")

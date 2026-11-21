@@ -2,9 +2,8 @@
 Sensor Simulator for Industrial Vibration Telemetry Replay
 """
 
-import time
 import logging
-from typing import List, Generator, Optional, Callable, Dict, Any
+from typing import List, Optional
 from dataset.loader import SCADatasetLoader, VibrationRecording
 
 logger = logging.getLogger(__name__)
@@ -26,7 +25,6 @@ class SensorSimulator:
         self.loader = dataset_loader
         self.mode = mode
         self._current_index = 0
-        self._is_running = False
         self._recordings: List[VibrationRecording] = []
         self._load_mode_recordings()
 
@@ -66,7 +64,6 @@ class SensorSimulator:
 
     def reset(self):
         self._current_index = 0
-        self._is_running = False
 
     def get_next_recording(self) -> Optional[VibrationRecording]:
         """Fetch the next recording in the current sequence."""
@@ -83,36 +80,3 @@ class SensorSimulator:
             if r.recording_id == recording_id:
                 return r
         return None
-
-    def run_stream(
-        self,
-        callback: Callable[[VibrationRecording], None],
-        interval_sec: float = 1.0,
-        max_recordings: Optional[int] = None
-    ):
-        """
-        Stream recordings to a callback function with simulated time delay.
-        """
-        self._is_running = True
-        count = 0
-        logger.info(f"Starting sensor simulator stream (interval: {interval_sec}s)...")
-        
-        try:
-            while self._is_running:
-                rec = self.get_next_recording()
-                if rec is None:
-                    break
-                    
-                callback(rec)
-                count += 1
-                
-                if max_recordings and count >= max_recordings:
-                    break
-                    
-                time.sleep(interval_sec)
-        finally:
-            self._is_running = False
-            logger.info("Sensor simulator stream stopped.")
-
-    def stop(self):
-        self._is_running = False

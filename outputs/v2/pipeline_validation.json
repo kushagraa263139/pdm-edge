@@ -23,11 +23,11 @@
   },
   "runs": {
     "A_IF_primary": {
-      "elapsed_s": 16.54,
+      "elapsed_s": 16.59,
       "failures": [],
       "alarms": [
         {
-          "id": "alm_4ab9c9e31c7f",
+          "id": "alm_0aefd948ca6f",
           "state": "OPEN",
           "max_severity": "HIGH",
           "first_recording": "test_001",
@@ -50,11 +50,11 @@
       "recommendations": 5
     },
     "B_envelope_primary": {
-      "elapsed_s": 15.99,
+      "elapsed_s": 12.48,
       "failures": [],
       "alarms": [
         {
-          "id": "alm_bd0208e24e78",
+          "id": "alm_5f27abd32d5b",
           "state": "OPEN",
           "max_severity": "HIGH",
           "first_recording": "test_088",

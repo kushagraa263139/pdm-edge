@@ -4,7 +4,10 @@ Model registry: which engine is PRIMARY (drives alarms) and which run in SHADOW.
 Roles are stored as append-only governance events (entity_type MODEL_ROLE). The
 current assignment is the latest ROLES_SET event.
 
-Bootstrap: PRIMARY = IsolationForest v1 (unchanged behaviour), SHADOW = envelope v2.
+Bootstrap of an empty registry: if settings.BOOTSTRAP_PRIMARY_MODEL is the envelope model AND the
+pipeline-validation report passes the same gate checks as `promote()`, the registry starts with
+envelope PRIMARY / IsolationForest SHADOW (recorded with the report as evidence); otherwise it
+starts with IsolationForest PRIMARY / envelope SHADOW.
 Promotion of a model to PRIMARY requires a passing pipeline-validation report
 (scripts/validate_pipeline.py) that matches the exact model version, envelope
 contract and active baseline artifact; the previous primary is kept in SHADOW.
@@ -41,8 +44,23 @@ class ModelRegistry:
         self.db = db
         self.baselines = BaselineManager(db)
         if not self._events():
-            self._set_roles(IF_NAME, [ENV_NAME], "SYSTEM_BOOTSTRAP",
-                            {"reason": "initial deployment: v1 primary, v2 candidate in shadow"})
+            self._bootstrap()
+
+    def _bootstrap(self) -> None:
+        from config.settings import settings
+        report = Path(settings.OUTPUTS_DIR) / "v2" / "pipeline_validation.json"
+        if settings.BOOTSTRAP_PRIMARY_MODEL == ENV_NAME and report.exists():
+            try:
+                self._check_report(ENV_NAME, report)
+                self._set_roles(ENV_NAME, [IF_NAME], "SYSTEM_BOOTSTRAP",
+                                {"reason": "deployment configuration (BOOTSTRAP_PRIMARY_MODEL) with passing validation report",
+                                 "report": str(report)})
+                return
+            except PromotionError as e:
+                reason = f"validation report not usable ({e}); falling back to v1 primary"
+        else:
+            reason = "initial deployment: v1 primary, v2 candidate in shadow"
+        self._set_roles(IF_NAME, [ENV_NAME], "SYSTEM_BOOTSTRAP", {"reason": reason})
 
     def _events(self) -> List[Dict]:
         return self.db.query("SELECT * FROM governance_events WHERE entity_type = 'MODEL_ROLE' ORDER BY id")
@@ -84,6 +102,15 @@ class ModelRegistry:
         r = self.roles()
         if r["primary"] == name:
             raise PromotionError(f"{name} is already PRIMARY")
+        report = self._check_report(name, report_path)
+        shadows = [s for s in KNOWN if s != name]
+        self._set_roles(name, shadows, actor.strip(),
+                        {"reason": "promotion after validation", "report": str(report_path),
+                         "report_summary": report.get("summary")})
+
+    def _check_report(self, name: str, report_path: Path) -> Dict:
+        if not Path(report_path).exists():
+            raise PromotionError(f"Validation report {report_path} not found")
         report = json.loads(Path(report_path).read_text(encoding="utf-8"))
         if not report.get("passed"):
             raise PromotionError("Validation report did not pass")
@@ -94,10 +121,7 @@ class ModelRegistry:
         for k, v in expect.items():
             if report.get("candidate", {}).get(k) != v:
                 raise PromotionError(f"Validation report is stale or for another model: {k}={report.get('candidate', {}).get(k)!r}, expected {v!r}")
-        shadows = [s for s in KNOWN if s != name]
-        self._set_roles(name, shadows, actor.strip(),
-                        {"reason": "promotion after validation", "report": str(report_path),
-                         "report_summary": report.get("summary")})
+        return report
 
     def rollback(self, name: str, actor: str, reason: str) -> None:
         if not reason or len(reason.strip()) < 10:

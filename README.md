@@ -1,235 +1,117 @@
-# Industrial Agentic Predictive Maintenance System
+# PdM Edge — Industrial Predictive Maintenance & Agentic Decision Support
 
-An end-to-end industrial predictive maintenance (PdM) and agentic decision-support prototype for an industrial pump rolling-element bearing.
+Condition monitoring for an industrial pump's rolling-element bearing, from vibration snapshot to engineer decision:
 
-This system demonstrates the full telemetry journey: from real-world high-frequency vibration replay, through OPC UA industrial communication, edge signal validation, statistical feature extraction, unsupervised machine learning anomaly detection, structured event dispatching, and AI maintenance agent reasoning, culminating in a human-in-the-loop approval workflow and live monitoring dashboard.
+**historical replay → OPC UA → edge validation → envelope-analysis model (primary) + Isolation Forest (shadow) → persistent alarms → tool-using maintenance agent → engineer approval → append-only audit trail → web dashboard.**
 
----
+Runs on a CPU-only machine, fully offline by default. Data: SCA Bearing Dataset v2, Case 4 (real pulp-and-paper mill pump), **replayed**; the system is not connected to a live sensor.
 
-## 1. Why Predictive Maintenance & The Industrial Use Case
-
-In heavy process industries (power generation, chemical refining, water distribution), unpredicted feedwater pump failures cause catastrophic downtime, safety hazards, and millions in lost production. Traditional maintenance relies on:
-- **Reactive Maintenance:** Run-to-failure, resulting in emergency secondary damage.
-- **Preventive Maintenance:** Fixed-interval replacement, discarding healthy components prematurely.
-
-**Predictive Maintenance (PdM)** uses continuous vibration monitoring to detect degradation in advance. Rolling-element bearings are the primary failure point in centrifugal pumps. As an inner-ring or outer-ring defect emerges, microscopic surface spalls create repetitive mechanical shocks that elevate vibration kurtosis and crest factor long before catastrophic thermal seizure occurs.
-
-### Target Asset Specification
-- **Industrial Machine:** Centrifugal Feedwater Pump (`PUMP_01`)
-- **Monitored Component:** Rolling-Element Bearing
-- **Dataset:** Mendeley Data SCA Bearing Dataset Version 2 (Case 4)
-- **Deployment Platform:** Resource-constrained CPU-based industrial edge gateway (e.g. Siemens IOT2050 / Advantech UNO).
+> Evidence status: the primary model was evaluated under a frozen, pre-registered protocol on **one fault episode of one bearing** (18/18 fault recordings detected, 3/86 false alarms; see `docs/ml_results_v2.md`). That supports the method on this asset; it is not proof of generalisation to other bearings or machines.
 
 ---
 
-## 2. Dataset Structure, Exploration & Scientific Limitations
+## Quick start
 
-The system uses authentic industrial vibration data from Case 4:
-- **`dataset/train.mat`:** 122 recordings (26 January 2022 to 25 May 2022). All healthy baseline operation (100% Label 0).
-- **`dataset/test.mat`:** 107 recordings (25 September 2021 to 23 January 2022).
-  - 86 normal healthy recordings (Label 0).
-  - 18 consecutive faulty recordings (Label 1, inner-ring fault episode from 07 to 23 January 2022).
-  - 3 unverified recordings (Label -1, ambiguous non-zero RPM readings preserved separately).
-- **Sampling Parameters:** 8,192 Hz sampling rate; 16,384 samples per recording (exactly 2.0 seconds duration).
-- **Measurement Interval:** Approximately once per day, not continuous 24/7 stream.
+Prerequisites: Python 3.10+ (tested 3.12), Node.js 18+ (only to build the dashboard; not needed at runtime).
 
-### Critical Limitations to Acknowledge
-1. **Chronological Inversion & Physical Domain Shift:** The test period preceded the training period chronologically. The bearing was replaced between 23 and 26 January 2022. Because the model was trained exclusively on the post-replacement bearing, the historical bearing's slightly higher baseline vibration results in false alarms on historical normal data.
-2. **Single Fault Incident:** The 18 faulty test recordings represent 18 daily snapshots of **one continuous degradation episode**, not 18 independent bearing failures. High recall on this episode does not prove generalization across disparate machines.
-3. **Exploratory Retrospective Nature:** Signal boundaries and fault dates were inspected during initial development.
-4. **Bearing Designation Discrepancy:** The research paper notes SKF NU328 E (cylindrical roller), while MATLAB metadata indicates SKF7328 BCBM (angular contact ball). Kinematic defect frequency claims (e.g. exact BPFI) cannot be definitively validated.
+```bash
+pip install -r requirements.txt          # runtime
+pip install -r requirements-dev.txt      # tests + v1 experiment scripts (optional)
+cd frontend && npm install && npm run build && cd ..   # builds frontend/dist (served by the backend)
 
----
-
-## 3. System Architecture & Intelligence Hierarchy
-
-The architecture differentiates between three evolutionary tiers of intelligence:
-1. **Predictive Intelligence (Isolation Forest):** Identifies statistical deviations from healthy baseline envelope.
-2. **Prescriptive Intelligence (Decision Engine):** Formulates recommended inspection steps and priority levels.
-3. **Agentic Intelligence (Maintenance Assistant):** Coordinates multi-source evidence, separates measured facts from hypotheses, articulates uncertainty, and manages human approval state.
-
-```
-[Real Vibration Replay] (16,384 samples @ 8192 Hz)
-          │
-          ▼
-[OPC UA Server (asyncua)] (128 KB ByteString Waveform Payload)
-          │
-          ▼
-[Edge OPC UA Client] (Deserialization & Signal Validation)
-          │
-          ▼
-[Edge Feature Extractor] (Demean -> RMS, Kurtosis, Crest Factor, P2P)
-          │
-          ▼
-[Pretrained ML Inference] (IsolationForest: Score = -decision_function)
-          │
-      ┌───┴────────────────────────┐
-      ▼ (Score <= 0.0)             ▼ (Score > 0.0)
-[Normal Telemetry Logged]   [AnomalyEvent Generated (JSON)]
-                                   │
-                                   ▼
-                    [AI Maintenance Agent / Fallback]
-                    (Evidence Synthesis & Inspection Steps)
-                                   │
-                                   ▼
-                    [MaintenanceRecommendation Created]
-                                   │
-                                   ▼
-                    [Human-in-the-Loop Review in Dashboard]
-                    (Engineer Kushagra: ACCEPT / REJECT)
-                                   │
-                                   ▼
-                    [SQLite Audit Trail Database]
+python main.py serve                     # http://127.0.0.1:8000
 ```
 
----
+Open the dashboard, **enter your name in the top bar** (it signs every human action), go to **Live Monitoring** and press **Start replay**.
 
-## 4. OPC UA Information Model & Waveform Transfer Design
+To keep the production audit database clean, run demos against a scratch database:
 
-Instead of creating 16,384 individual scalar nodes (which would cause address space bloat, network latency, and edge CPU thrashing), the system transmits the 16,384 float64 samples as a single **128 KB binary `ByteString`** in compliance with IEC 62541 and VDMA Condition Monitoring companion specifications:
-
-```
-IndustrialPlant
- └── Pump_01
-      ├── Status                  (String: 'NORMAL' | 'FAULT' | 'STANDBY')
-      ├── RPM                     (Double: e.g. 1100.5)
-      ├── Timestamp               (String: ISO 8601 UTC)
-      ├── RecordingID             (String: e.g. 'test_089')
-      ├── SamplingRate            (Double: 8192.0 Hz)
-      ├── VibrationSampleCount    (Int32: 16384)
-      ├── SensorHealth            (String: 'OK')
-      ├── DataQuality             (String: 'GOOD')
-      └── VibrationPayload        (ByteString: 16,384 float64 binary buffer)
-```
-- **Edge CPU Deserialization:** Sub-millisecond zero-copy unpacking using `np.frombuffer(payload_bytes, dtype=np.float64)`.
-
----
-
-## 5. Machine Learning & Feature Engineering Contract
-
-- **Feature Preprocessing:** The DC/mean bias is subtracted from the raw 2-second vibration signal:
-  `x = raw_signal - mean(raw_signal)`
-- **Extracted Features (Contract v1.0.0):**
-  1. **RMS:** $\sqrt{\text{mean}(x^2)}$
-  2. **Kurtosis:** `scipy.stats.kurtosis(x, fisher=False)` (Gaussian baseline $\approx 3.0$)
-  3. **Crest Factor:** $\max(|x|) / \max(\text{RMS}, 10^{-12})$
-  4. **Peak-to-Peak:** $\max(x) - \min(x)$
-- **Pretrained Isolation Forest Configuration:**
-  - `n_estimators = 300`, `max_samples = "auto"`, `contamination = "auto"`, `random_state = 42`
-  - Fitted exclusively on 122 healthy post-replacement recordings.
-  - Anomaly score: $-\text{decision\_function}(X)$. Score $> 0.0$ flags anomaly.
-
----
-
-## 6. AI Maintenance Agent & Safety Guardrails
-
-- **LLM Integration:** Compatible with Google Gemini (`google-genai`) and OpenAI (`openai`) via environment variables (`GEMINI_API_KEY` or `OPENAI_API_KEY`).
-- **Deterministic Fallback Engine:** If external LLM APIs are unreachable or unconfigured, the system automatically routes the anomaly through the local, deterministic engineering rules engine.
-- **Safety Constraints:**
-  - **No Actuator Control:** The agent has zero direct interface with PLCs, breakers, or motor starters. It cannot stop or start machinery.
-  - **Strict Fact vs. Hypothesis Separation:** The agent must quote actual sensor values before stating diagnostic possibilities.
-
----
-
-## 7. Database Schema & Audit Trail
-
-The system maintains a fully relational SQLite database (`database/pdm_system.db`):
-- `machines`: Asset registry and operational ratings.
-- `recordings`: Telemetry index with stable unique IDs (`test_089`).
-- `features`: Calculated time-domain features.
-- `inferences`: Model predictions and continuous anomaly scores.
-- `anomaly_events`: Structured incident records.
-- `recommendations`: AI-generated maintenance advisories (Status: `PENDING`).
-- `approvals`: Human reviewer decisions (`ACCEPT`, `REJECT`, `REQUEST_REVISION`), reviewer name, timestamp, and comments.
-- `system_logs`: Edge validation and system error tracking.
-
----
-
-## 8. Installation & Setup
-
-### Prerequisites
-- Python 3.10 – 3.14 on Windows, Linux, or macOS.
-- CPU-only execution (No GPU required).
-
-### Installation
-```powershell
-# Clone or navigate to workspace
-cd <path-to>\MniProject
-
-# Install required dependencies
-pip install -r requirements.txt
+```bash
+DATABASE_PATH=outputs/demo/ui.db python main.py serve          # bash
+$env:DATABASE_PATH="outputs/demo/ui.db"; python main.py serve  # PowerShell
+python main.py demo --steps 30 --start 80                      # headless replay into outputs/demo/demo.db
 ```
 
-### Offline-first operation (default)
-The system runs fully offline with the deterministic recommendation engine. External LLMs are used **only** when
-`EXTERNAL_LLM_ENABLED=true` **and** `LLM_PROVIDER=gemini` (or `openai`) **and** an API key are all set; enabling this sends
-alarm evidence to the provider. See `docs/stage_alarm_integration_report.md`.
+## Commands
 
-### Model, alarms and governance (v2)
-- Primary model: order-normalised envelope health model (`docs/ml_protocol_v2.md`, `docs/ml_results_v2.md`); the original
-  IsolationForest runs in shadow on every recording. Roles: `python -m ml.registry status|promote|rollback`.
-- Pipeline validation over OPC UA (required for promotion): `python scripts/validate_pipeline.py`.
-- Retrain/evaluate v2 reproducibly: `python -m ml.train_health_model` then `python -m ml.evaluate_sca`.
-- Alarms are persistent episodes (open/escalate/acknowledge/resolve/close); baselines change only through verified
-  maintenance + approval (`ml/baseline_manager.py`).
-- Run demos against a scratch database to keep the production audit trail clean, e.g. `DATABASE_PATH=demo.db python main.py --mode demo`.
+| Command | Purpose |
+|---|---|
+| `python main.py serve [--port 8000] [--autostart]` | API + live pipeline + dashboard in one process |
+| `python main.py demo [--steps N] [--start I] [--db PATH]` | Headless end-to-end replay on a scratch DB (refuses the production DB) |
+| `python main.py test` | Full automated test suite (unit, integration, end-to-end; ~3 min) |
+| `python main.py validate` | OPC UA pipeline validation report, the evidence required for model promotion |
+| `python main.py train` / `python main.py evaluate` | Retrain the envelope model on `train.mat` / rerun the frozen SCA evaluation |
+| `python -m ml.registry status\|promote\|rollback` | Model roles from the command line |
+| `python scripts/run_simulator.py` + `python scripts/run_edge_client.py --endpoint ...` | Split deployment (plant side / edge side as separate processes) |
+| `cd frontend && npm run dev` | Dashboard dev server on :5173 (proxies `/api` to :8000) |
 
-### Environment Configuration (Optional for LLM)
-Copy `.env.example` to `.env`:
-```powershell
-cp .env.example .env
+## Dashboard
+
+| Page | Content |
+|---|---|
+| Overview | Machine condition (from alarm state), health score vs threshold, alarm/escalation/recommendation counts, score trend, active alarms, recent detections, system health, primary-model evaluation |
+| Live Monitoring | Replay control (clearly labelled historical replay), test fault injection, waveform, envelope spectrum with BPFI/BPFO/BSF/FTF markers, features, health-indicator and time-domain trends |
+| ML Monitoring | Primary vs shadow (versions, thresholds, contracts), normalised live score comparison, live agreement matrix, frozen evaluation table, validation-gate checks, registry history |
+| Alarms | Episode list; detail with lifecycle stepper, observations, append-only event log, acknowledgement and closure (mandatory justification), linked agent runs and recommendations |
+| Maintenance Agent | Recommendations, investigation history, tool registry and authority matrix, LLM boundary, knowledge search; run trace; recommendation detail with evidence/hypotheses/cited steps and engineer decision |
+| Governance | Active baseline, versions with QC, maintenance records and verification, propose/approve/decline/rollback, model promote/rollback, governance audit log |
+| System | OPC UA, simulator, edge, agent worker, database and LLM status; runtime errors and system log |
+
+## Configuration (`.env`, see `.env.example`)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `EXTERNAL_LLM_ENABLED` | `false` | Must be `true` **and** `LLM_PROVIDER=gemini\|openai` **and** a key set before any data leaves the machine |
+| `LLM_PROVIDER` | `offline` | `offline`, `gemini`, `openai` (anything else = offline) |
+| `GEMINI_API_KEY` / `OPENAI_API_KEY` | empty | Only used when enabled; install `requirements-llm.txt` |
+| `DATABASE_PATH` | `database/pdm_system.db` | Production audit database |
+| `OPCUA_ENDPOINT` | `opc.tcp://127.0.0.1:4840/freeopcua/server/` | OPC UA endpoint |
+| `SIMULATION_INTERVAL_SEC` | `2.0` | Default replay interval |
+
+Alarm and baseline parameters (`ALARM_OPEN_K/N`, `ALARM_CLEAR_CONSECUTIVE_NORMALS`, `BASELINE_MIN_RECORDINGS`, …) are in `config/settings.py`; bearing kinematics per asset in `config/assets.json`.
+
+## Repository layout
+
 ```
-Edit `.env` to supply an API key (optional):
-```env
-GEMINI_API_KEY=your_gemini_api_key_here
-# or
-OPENAI_API_KEY=your_openai_api_key_here
-```
-*Note: If no API key is provided, the system executes normally using the built-in Deterministic Fallback Engine.*
-
----
-
-## 9. How to Run the System
-
-### A. Run the Complete Live Demonstration
-Executes the orchestrated end-to-end pipeline (OPC UA Server + Edge Client + Real Case 4 Replay + AI Agent + Human Approval):
-```powershell
-python main.py --mode demo --steps 8
-```
-
-### B. Launch the Interactive Monitoring Dashboard
-Opens the Streamlit monitoring and human-approval interface:
-```powershell
-streamlit run dashboard/app.py
-# or
-python main.py --mode dashboard
+agent/            tool-using maintenance agent (tools, analysis, composer, verifier, LLM, orchestrator, dispatcher)
+config/           settings, asset registry (bearing kinematics), clock
+database/         SQLite schema + repository (append-only audit tables)
+dataset/          SCA Case 4 train.mat / test.mat + loader
+edge/             validation, features, envelope analysis, alarm manager, edge processor
+industrial_protocol/  OPC UA server and client
+ml/               engines, envelope health model, registry, baseline governance, training/evaluation
+server/           FastAPI app, live runtime, application services
+frontend/         React + TypeScript + Tailwind + ECharts dashboard
+knowledge/        curated maintenance knowledge base (Markdown)
+scripts/          pipeline validation, split-deployment simulator / edge client
+experiments/v1_baseline/  original Isolation Forest training + diagnostics (provenance of the shadow model)
+models/           v1 IF artifact, v2 health model, versioned baselines
+outputs/          v1 and v2 evaluation results (frozen evidence)
+docs/             architecture, agent, ML protocol/results, OPC UA design, Paderborn design, history/
+tests/            unit, integration, end-to-end
 ```
 
-### C. Run Individual Services (for Debugging & Modular Testing)
-- **Start OPC UA Server only:** `python main.py --mode server` (or `python scripts/run_opcua_server.py`)
-- **Start Sensor Simulator only:** `python main.py --mode simulator` (or `python scripts/run_simulator.py`)
-- **Start Edge Processor Client only:** `python main.py --mode edge` (or `python scripts/run_edge_client.py`)
+## Documentation
 
-### D. Run Automated Test Suite
-Executes all unit and integration tests (45 at the time of writing):
-```powershell
-python -m pytest -v tests
-# or
-python main.py --mode test
-```
+- `docs/architecture.md`: components, data flow, guarantees, data model
+- `docs/agent.md`: agent workflow, tools, authority, LLM boundary
+- `docs/ml_protocol_v2.md` / `docs/ml_results_v2.md`: frozen protocol and results (with leaked exploratory results reported separately)
+- `docs/opcua_design.md`: information model, sequence lock, security note
+- `docs/paderborn_experiment_design.md`: cross-bearing experiment, blocked on dataset permission
+- `docs/final_engineering_report.md`: final handover report
+- `docs/history/`: audit and stage reports
 
----
+## Troubleshooting
 
-## 10. Implemented vs. Planned Capabilities
+| Symptom | Fix |
+|---|---|
+| `{"detail":"Dashboard not built..."}` at `/` | `cd frontend && npm install && npm run build` |
+| "OPC UA down" / port in use | Another process uses 4840; set `OPCUA_ENDPOINT` to a free port |
+| Buttons say "Enter your name in the top bar first" | Every human action is signed; type your name in the top bar |
+| Replay stops at 107/107 | By design: historical replay ends with the record. Use **Restart sequence** |
+| `InconsistentVersionWarning` from scikit-learn | The v1 shadow artifact was pickled with scikit-learn 1.9.1; scores are verified identical, but pin or re-serialise before deployment |
+| External LLM not used although a key is set | Also set `EXTERNAL_LLM_ENABLED=true` and `LLM_PROVIDER=gemini` or `openai` (intentional opt-in) |
 
-| Capability | Current Prototype Status | Future Planned Phase |
-|---|:---:|:---:|
-| Real Case 4 Vibration Replay | ✅ Fully Implemented | Physical accelerometer fieldbus input |
-| OPC UA ByteString Binary Transfer | ✅ Fully Implemented | TLS X.509 Certificate Authentication |
-| Signal Validation & Demean Processing | ✅ Fully Implemented | Dynamic adaptive thresholding |
-| 4D Feature Extraction Contract | ✅ Fully Implemented | High-frequency envelope/BPFI demodulation |
-| Offline Pretrained Isolation Forest | ✅ Fully Implemented | Online incremental drift adaptation |
-| Structured Anomaly Event Schema | ✅ Fully Implemented | Cloud Kafka / MQTT event bus export |
-| AI Agent with Fallback Engine | ✅ Fully Implemented | Multi-agent LangGraph coordination |
-| Human-in-the-Loop Sign-off | ✅ Fully Implemented | CMMS (SAP PM / IBM Maximo) work-order sync |
-| Streamlit Monitoring Dashboard | ✅ Fully Implemented | Grafana / Angular production HMI |
+## Data and licences
+
+SCA Bearing Dataset v2 (Mendeley Data, `https://data.mendeley.com/datasets/tdn96mkkpt/2`); check its licence before redistribution. The Paderborn KAt dataset (CC BY-NC 4.0) is **not** included or used; see the experiment design for the permission requirement.

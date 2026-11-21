@@ -9,7 +9,8 @@ from config.clock import utc_now_iso
 
 Priority = Literal["ADVISORY", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
 Decision = Literal["ACCEPT", "REJECT", "REQUEST_REVISION"]
-RecommendationStatus = Literal["PENDING", "ACCEPTED", "REJECTED", "REVISION_REQUESTED"]
+RecommendationStatus = Literal["PENDING", "ACCEPTED", "REJECTED", "REVISION_REQUESTED", "SUPERSEDED", "COMPLETED"]
+Confidence = Literal["HIGH", "MEDIUM", "LOW"]
 
 
 class AnomalyEvent(BaseModel):
@@ -35,21 +36,36 @@ class AnomalyEvent(BaseModel):
     transition: Optional[str] = None   # OPENED | ESCALATED | REOPENED
 
 
+class EvidenceItem(BaseModel):
+    """One measured fact, with the tool that produced it (for traceability)."""
+    statement: str
+    source_tool: str
+
+
 class MaintenanceRecommendation(BaseModel):
-    """Structured JSON schema for AI Maintenance Agent recommendations."""
+    """Structured recommendation. Identical schema for the offline engine and external LLMs."""
     recommendation_id: str
     event_id: str
     machine_id: str = "PUMP_01"
-    source: str = "DETERMINISTIC_FALLBACK"  # AI_AGENT_GEMINI, AI_AGENT_OPENAI, DETERMINISTIC_FALLBACK
+    source: str = "OFFLINE_AGENT"          # OFFLINE_AGENT | AI_AGENT_GEMINI | AI_AGENT_OPENAI
     recommended_priority: Priority = "MEDIUM"
     summary: str
     evidence_summary: str
+    evidence: List[EvidenceItem] = Field(default_factory=list)
+    hypotheses: List[str] = Field(default_factory=list)
     suggested_inspection_steps: List[str] = Field(min_length=1)
     uncertainty_and_limitations: str
-    requires_immediate_shutdown: bool = False
+    confidence: Confidence = "MEDIUM"
+    requires_engineer_review: bool = False
+    escalation_reason: Optional[str] = None
+    requires_immediate_shutdown: bool = False   # advisory flag only; the system never actuates equipment
     status: RecommendationStatus = "PENDING"
     created_at: str = Field(default_factory=utc_now_iso)
     alarm_id: Optional[str] = None
+    version: int = 1
+    parent_id: Optional[str] = None
+    agent_run_id: Optional[str] = None
+    reviewer_feedback: Optional[str] = None
 
 
 class ApprovalDecision(BaseModel):

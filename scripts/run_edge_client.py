@@ -1,56 +1,66 @@
 """
-Standalone Script: Run OPC UA Edge Client & Processor Loop
-==========================================================
+Split deployment: edge process only.
+Connects to an OPC UA server (the simulator, or a real plant server exposing the same
+Pump_01 information model), acquires each new snapshot (sequence counter), and runs the
+full edge pipeline: validation -> primary + shadow models -> alarms -> offline agent.
+
+    python scripts/run_edge_client.py [--endpoint opc.tcp://host:4840/freeopcua/server/] [--db path]
 """
 
-import sys
+import argparse
 import asyncio
 import logging
+import sys
 from pathlib import Path
 
-root_dir = Path(__file__).resolve().parent.parent
-if str(root_dir) not in sys.path:
-    sys.path.insert(0, str(root_dir))
+root = Path(__file__).resolve().parent.parent
+if str(root) not in sys.path:
+    sys.path.insert(0, str(root))
 
-from config.settings import settings
-from industrial_protocol.opcua_client import IndustrialOPCUAClient
-from edge.edge_processor import EdgeProcessor
-from database.repository import DatabaseRepository
+from config.settings import settings  # noqa: E402
+from database.repository import DatabaseRepository  # noqa: E402
+from edge.edge_processor import EdgeProcessor  # noqa: E402
+from industrial_protocol.opcua_client import IndustrialOPCUAClient  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-logger = logging.getLogger("EdgeClientRunner")
+log = logging.getLogger("edge")
 
 
-async def main():
-    client = IndustrialOPCUAClient()
-    db = DatabaseRepository()
-    processor = EdgeProcessor(db_repository=db)
-    
+async def main(endpoint: str, db_path: Path, poll_s: float = 0.5):
+    processor = EdgeProcessor(db_repository=DatabaseRepository(db_path=db_path))
+    client = IndustrialOPCUAClient(endpoint=endpoint)
     await client.connect(retry_count=10, retry_delay=2.0)
-    logger.info("Edge Client connected. Polling for incoming vibration telemetry...")
-    
-    last_recording_id = None
-    
+    log.info("Edge connected to %s; primary=%s shadow=%s", endpoint, processor.primary.name, [s.name for s in processor.shadows])
+    last_seq = None
     try:
         while True:
-            telemetry = await client.read_telemetry()
-            rec_id = telemetry["recording_id"]
-            
-            if rec_id and rec_id != last_recording_id and len(telemetry["raw_data"]) > 0:
-                last_recording_id = rec_id
-                logger.info(f"Received new telemetry: {rec_id} (RPM={telemetry['rpm']:.1f}, Samples={len(telemetry['raw_data'])})")
-                res = processor.process_telemetry(telemetry)
-                if res["is_anomaly"]:
-                    logger.warning(f"*** ANOMALY DETECTED on {rec_id} (Score: {res['inference']['anomaly_score']}) ***")
+            try:
+                tel = await client.read_telemetry()
+            except Exception as e:
+                log.warning("Read failed (%s); reconnecting", e)
+                await client.connect(retry_count=30, retry_delay=2.0)
+                continue
+            if tel["sequence_number"] and tel["sequence_number"] != last_seq and tel["recording_id"]:
+                last_seq = tel["sequence_number"]
+                res = processor.process_telemetry(tel)
+                if not res["success"]:
+                    log.error("%s rejected: %s", res["recording_id"], res.get("error"))
                 else:
-                    logger.info(f"Condition NORMAL on {rec_id} (Score: {res['inference']['anomaly_score']})")
-                    
-            await asyncio.sleep(0.5)
+                    inf = res["inference"]
+                    log.info("%s %s score=%.3f thr=%.3f%s", res["recording_id"], inf["model_name"], inf["anomaly_score"],
+                             inf["threshold"], "  ANOMALY" if inf["is_anomaly"] else "")
+                for t in res.get("alarm_transitions", []):
+                    log.warning("ALARM %s %s severity=%s", t["transition"], t["alarm_id"], t.get("severity"))
+            await asyncio.sleep(poll_s)
     except (KeyboardInterrupt, asyncio.CancelledError):
-        logger.info("Edge Client stopped.")
+        pass
     finally:
         await client.disconnect()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--endpoint", default=settings.OPCUA_ENDPOINT)
+    ap.add_argument("--db", type=Path, default=settings.DATABASE_PATH)
+    a = ap.parse_args()
+    asyncio.run(main(a.endpoint, a.db))

@@ -40,7 +40,7 @@ class DatabaseRepository:
                     settings.MACHINE_ID,
                     settings.ASSET_NAME,
                     settings.COMPONENT_NAME,
-                    settings.BEARING_DESIGNATION_PAPER,
+                    settings.BEARING_DESIGNATION,
                     1150.0,
                     "Industrial Feedwater Bay 01"
                 )
@@ -211,34 +211,59 @@ class DatabaseRepository:
             )
         conn.close()
 
-    def save_recommendation(self, rec: MaintenanceRecommendation):
-        """Saves AI maintenance recommendation."""
+    def save_recommendation(self, rec: MaintenanceRecommendation, actor: str = "AGENT"):
+        """Insert a new recommendation version (never overwrites an existing id) and log CREATED."""
         conn = get_db_connection(self.db_path)
-        with conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO recommendations (
-                    id, event_id, source, priority, summary, evidence_summary,
-                    inspection_steps_json, uncertainty_and_limitations,
-                    requires_immediate_shutdown, status, created_at, alarm_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                """,
-                (
-                    rec.recommendation_id,
-                    rec.event_id,
-                    rec.source,
-                    rec.recommended_priority,
-                    rec.summary,
-                    rec.evidence_summary,
-                    json.dumps(rec.suggested_inspection_steps),
-                    rec.uncertainty_and_limitations,
-                    1 if rec.requires_immediate_shutdown else 0,
-                    rec.status,
-                    rec.created_at,
-                    rec.alarm_id,
+        try:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO recommendations (
+                        id, event_id, source, priority, summary, evidence_summary,
+                        inspection_steps_json, uncertainty_and_limitations,
+                        requires_immediate_shutdown, status, created_at, alarm_id,
+                        version, parent_id, confidence, requires_engineer_review, escalation_reason,
+                        agent_run_id, hypotheses_json, evidence_json, reviewer_feedback
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        rec.recommendation_id, rec.event_id, rec.source, rec.recommended_priority,
+                        rec.summary, rec.evidence_summary, json.dumps(rec.suggested_inspection_steps),
+                        rec.uncertainty_and_limitations, 1 if rec.requires_immediate_shutdown else 0,
+                        rec.status, rec.created_at, rec.alarm_id, rec.version, rec.parent_id,
+                        rec.confidence, 1 if rec.requires_engineer_review else 0, rec.escalation_reason,
+                        rec.agent_run_id, json.dumps(rec.hypotheses),
+                        json.dumps([e.model_dump() for e in rec.evidence]), rec.reviewer_feedback,
+                    )
                 )
-            )
-        conn.close()
+                self._rec_event(conn, rec.recommendation_id, "CREATED", actor,
+                                {"version": rec.version, "parent_id": rec.parent_id, "priority": rec.recommended_priority,
+                                 "confidence": rec.confidence, "source": rec.source})
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _rec_event(conn, rec_id: str, event_type: str, actor: str, details: Dict[str, Any]):
+        conn.execute(
+            "INSERT INTO recommendation_events (recommendation_id, event_type, actor, details_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?)", (rec_id, event_type, actor, json.dumps(details, default=str), utc_now_iso()))
+
+    def set_recommendation_status(self, rec_id: str, new_status: str, actor: str, event_type: str,
+                                  details: Dict[str, Any], expected_status: Optional[str] = None):
+        """Workflow status change with an append-only event. Optional optimistic check on the current status."""
+        conn = get_db_connection(self.db_path)
+        try:
+            with conn:
+                if expected_status is not None:
+                    cur = conn.execute("UPDATE recommendations SET status = ? WHERE id = ? AND status = ?",
+                                       (new_status, rec_id, expected_status))
+                else:
+                    cur = conn.execute("UPDATE recommendations SET status = ? WHERE id = ?", (new_status, rec_id))
+                if cur.rowcount != 1:
+                    raise ValueError(f"Recommendation {rec_id} not in expected status {expected_status}")
+                self._rec_event(conn, rec_id, event_type, actor, details)
+        finally:
+            conn.close()
 
     def save_approval(self, approval: ApprovalDecision):
         """Records a human approval or rejection in the audit trail."""
@@ -274,15 +299,13 @@ class DatabaseRepository:
                         approval.revised_priority
                     )
                 )
-                # Update recommendation status
                 conn.execute(
-                    """
-                    UPDATE recommendations
-                    SET status = ?
-                    WHERE id = ?;
-                    """,
-                    (new_status, approval.recommendation_id)
-                )
+                    "UPDATE recommendations SET status = ?, reviewer_feedback = COALESCE(?, reviewer_feedback) WHERE id = ?;",
+                    (new_status, approval.comments if approval.decision == "REQUEST_REVISION" else None,
+                     approval.recommendation_id))
+                self._rec_event(conn, approval.recommendation_id, "REVIEW_DECISION", approval.reviewer,
+                                {"decision": approval.decision, "comments": approval.comments,
+                                 "approval_id": approval.approval_id})
         finally:
             conn.close()
 

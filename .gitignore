@@ -3,3 +3,12 @@ __pycache__/
 .pytest_cache/
 *.pyc
 database/*.db
+database/archive/*.db
+database/*.db-wal
+database/*.db-shm
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+outputs/demo/
+models/baselines/bl_*
+!models/baselines/bl_initial_train.json

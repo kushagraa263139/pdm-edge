@@ -1,0 +1,4 @@
+# OPTIONAL. Only needed if you explicitly enable an external LLM
+# (EXTERNAL_LLM_ENABLED=true and LLM_PROVIDER=gemini|openai). The system runs fully offline without these.
+google-genai>=1.0
+openai>=1.0

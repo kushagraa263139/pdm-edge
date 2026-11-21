@@ -1,4 +1,7 @@
 """
+V1 BASELINE (preserved for provenance; the deployed shadow model artifact models/isolation_forest_case4.joblib
+was produced by this script). Run from anywhere:  python experiments/v1_baseline/train_isolation_forest.py
+
 Industrial Bearing Anomaly Detection using Isolation Forest
 ============================================================
 Asset: Industrial Pump Rolling-Element Bearing
@@ -534,10 +537,12 @@ def main():
     print("=" * 70)
     
     # 1. Workspace setup
-    train_mat_path = os.path.join("dataset", "train.mat")
-    test_mat_path = os.path.join("dataset", "test.mat")
-    models_dir = "models"
-    outputs_dir = "outputs"
+    # Paths relative to the project root, independent of the working directory.
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    train_mat_path = os.path.join(root, "dataset", "train.mat")
+    test_mat_path = os.path.join(root, "dataset", "test.mat")
+    models_dir = os.path.join(root, "models")
+    outputs_dir = os.path.join(root, "outputs", "v1")
     os.makedirs(models_dir, exist_ok=True)
     os.makedirs(outputs_dir, exist_ok=True)
     
