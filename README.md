@@ -154,11 +154,25 @@ The system maintains a fully relational SQLite database (`database/pdm_system.db
 ### Installation
 ```powershell
 # Clone or navigate to workspace
-cd d:\Incedo\MniProject
+cd <path-to>\MniProject
 
 # Install required dependencies
 pip install -r requirements.txt
 ```
+
+### Offline-first operation (default)
+The system runs fully offline with the deterministic recommendation engine. External LLMs are used **only** when
+`EXTERNAL_LLM_ENABLED=true` **and** `LLM_PROVIDER=gemini` (or `openai`) **and** an API key are all set; enabling this sends
+alarm evidence to the provider. See `docs/stage_alarm_integration_report.md`.
+
+### Model, alarms and governance (v2)
+- Primary model: order-normalised envelope health model (`docs/ml_protocol_v2.md`, `docs/ml_results_v2.md`); the original
+  IsolationForest runs in shadow on every recording. Roles: `python -m ml.registry status|promote|rollback`.
+- Pipeline validation over OPC UA (required for promotion): `python scripts/validate_pipeline.py`.
+- Retrain/evaluate v2 reproducibly: `python -m ml.train_health_model` then `python -m ml.evaluate_sca`.
+- Alarms are persistent episodes (open/escalate/acknowledge/resolve/close); baselines change only through verified
+  maintenance + approval (`ml/baseline_manager.py`).
+- Run demos against a scratch database to keep the production audit trail clean, e.g. `DATABASE_PATH=demo.db python main.py --mode demo`.
 
 ### Environment Configuration (Optional for LLM)
 Copy `.env.example` to `.env`:
@@ -197,7 +211,7 @@ python main.py --mode dashboard
 - **Start Edge Processor Client only:** `python main.py --mode edge` (or `python scripts/run_edge_client.py`)
 
 ### D. Run Automated Test Suite
-Executes all 14 unit and integration tests:
+Executes all unit and integration tests (45 at the time of writing):
 ```powershell
 python -m pytest -v tests
 # or

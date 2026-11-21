@@ -99,3 +99,9 @@ def test_golden_scores_match_frozen_evaluation(proc, recs):
         r = recs[rid]
         assert abs(env.predict(r.raw_data, r.sampling_rate, r.rpm, "PUMP_01").score - trace[rid]["v2a_score"]) <= 6e-4
         assert abs(iff.predict(r.raw_data, r.sampling_rate, r.rpm, "PUMP_01").score - trace[rid]["v1_if_score"]) <= 1e-4
+
+
+def test_dashboard_queries_show_primary_only(proc, recs):
+    proc.process_telemetry(tel(recs["test_095"]))
+    assert proc.db.get_latest_status()["model_name"] == proc.primary.name
+    assert {r["role"] for r in proc.db.get_recent_inferences()} == {"PRIMARY"}

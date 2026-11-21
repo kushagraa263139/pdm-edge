@@ -152,7 +152,7 @@ if latest:
             st.metric("Machine Condition", "NORMAL", delta="Healthy Operation", delta_color="normal")
             
     with kpi_col2:
-        st.metric("Anomaly Score", f"{score:.4f}", delta=f"Threshold: 0.0", delta_color="inverse" if is_anomaly else "normal")
+        st.metric(f"Anomaly Score ({latest['model_name']})", f"{score:.4f}", delta=f"Threshold: {latest['threshold']:.3f}" if latest["threshold"] is not None else "Threshold: n/a", delta_color="inverse" if is_anomaly else "normal")
         
     with kpi_col3:
         st.metric("Operating Speed", f"{rpm:.1f} RPM", delta=f"{latest['original_timestamp'][:10]}")
@@ -261,7 +261,8 @@ with tab_timeline:
         
         fig, ax = plt.subplots(figsize=(12, 4), dpi=150)
         ax.plot(df_inf["recording_num"], df_inf["anomaly_score"], color="slategray", marker="o", markersize=4, linestyle="-", label="Anomaly Score")
-        ax.axhline(0.0, color="darkred", linestyle="--", linewidth=1.5, label="Decision Threshold (0.0)")
+        thr = df_inf["threshold"].dropna().iloc[-1] if df_inf["threshold"].notna().any() else 0.0
+        ax.axhline(thr, color="darkred", linestyle="--", linewidth=1.5, label=f"Decision Threshold ({thr:.3f})")
         
         # Color-code anomalies
         anom_rows = df_inf[df_inf["is_anomaly"] == 1]
@@ -273,7 +274,7 @@ with tab_timeline:
             ax.scatter(norm_rows["recording_num"], norm_rows["anomaly_score"], color="forestgreen", s=30, zorder=4, label="Normal Operation")
             
         ax.set_xlabel("Processed Sequence Number", fontsize=9)
-        ax.set_ylabel("Anomaly Score (-decision_function)", fontsize=9)
+        ax.set_ylabel("Primary-model anomaly score", fontsize=9)
         ax.set_title("Edge Inference Progression Timeline", fontsize=11, fontweight="bold")
         ax.grid(True, linestyle=":", alpha=0.6)
         ax.legend(loc="upper left", fontsize=8)

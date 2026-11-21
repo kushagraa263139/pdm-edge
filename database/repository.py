@@ -342,6 +342,7 @@ class DatabaseRepository:
             FROM inferences inf
             JOIN recordings r ON inf.recording_id = r.id
             LEFT JOIN features f ON inf.recording_id = f.recording_id
+            WHERE inf.role = 'PRIMARY'
             ORDER BY inf.inferred_at DESC
             LIMIT ?;
             """,
@@ -362,6 +363,7 @@ class DatabaseRepository:
             FROM inferences inf
             JOIN recordings r ON inf.recording_id = r.id
             LEFT JOIN features f ON inf.recording_id = f.recording_id
+            WHERE inf.role = 'PRIMARY'
             ORDER BY inf.inferred_at DESC
             LIMIT 1;
             """
