@@ -1,0 +1,18 @@
+{
+  "PUMP_01": {
+    "asset_name": "Industrial Feedwater Pump",
+    "component": "Rolling-element bearing",
+    "bearing_designation": "SKF7328 BCBM",
+    "bearing_designation_source": "dataset/*.mat FS.assetName (paper states SKF NU328 E; see docs/ml_protocol_v2.md for the consistency check)",
+    "kinematics_orders": {
+      "BPFI": 7.06,
+      "BPFO": 4.94,
+      "BSF": 2.1,
+      "FTF": 0.41
+    },
+    "kinematics_source": "dataset/*.mat FS.faultFrequencies (BPFMultiple interpreted as ball-spin frequency)",
+    "sampling_rate_hz": 8192,
+    "samples_per_recording": 16384,
+    "rpm_plausible_range": [900.0, 1300.0]
+  }
+}
