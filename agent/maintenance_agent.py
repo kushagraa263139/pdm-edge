@@ -18,6 +18,8 @@ from agent.fallback_engine import DeterministicFallbackEngine
 
 logger = logging.getLogger(__name__)
 
+PRIORITY_RANK = {"ADVISORY": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+
 
 SYSTEM_PROMPT = """You are an Industrial Predictive Maintenance and Reliability Engineering Assistant for an industrial pump rolling-element bearing.
 
@@ -58,7 +60,23 @@ class MaintenanceAgent:
         self.gemini_key = os.getenv("GEMINI_API_KEY", settings.GEMINI_API_KEY)
         self.openai_key = os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY)
         self.provider = settings.LLM_PROVIDER
-        
+        self.external_enabled = settings.EXTERNAL_LLM_ENABLED
+
+    def external_route(self) -> Optional[str]:
+        """
+        Offline-first routing. An external LLM is used ONLY when BOTH
+        EXTERNAL_LLM_ENABLED=true AND LLM_PROVIDER is explicitly 'gemini' or 'openai'
+        AND the matching key is set. Anything else ('auto', 'offline', unset) -> None,
+        meaning no data leaves the edge environment.
+        """
+        if not self.external_enabled:
+            return None
+        if self.provider == "gemini" and self.gemini_key and len(self.gemini_key.strip()) > 5:
+            return "gemini"
+        if self.provider == "openai" and self.openai_key and len(self.openai_key.strip()) > 5:
+            return "openai"
+        return None
+
     def _call_gemini(self, prompt: str) -> Dict[str, Any]:
         """Calls Google GenAI SDK."""
         from google import genai
@@ -89,46 +107,48 @@ class MaintenanceAgent:
         Generates maintenance recommendation for an anomaly event.
         Tries LLM if configured, otherwise falls back gracefully.
         """
-        # Check if LLM API is configured
-        has_gemini = bool(self.gemini_key and len(self.gemini_key.strip()) > 5)
-        has_openai = bool(self.openai_key and len(self.openai_key.strip()) > 5)
-        
-        if not (has_gemini or has_openai):
-            logger.info("No LLM API key configured. Using DeterministicFallbackEngine.")
+        route = self.external_route()
+        if route is None:
+            logger.info("Offline mode (default): using DeterministicFallbackEngine; no external API call.")
             return DeterministicFallbackEngine.generate_recommendation(event)
-            
-        user_prompt = f"""Evaluate this bearing anomaly event:
+
+        evidence_json = json.dumps(event.evidence, indent=1, default=str)
+        user_prompt = f"""Evaluate this bearing condition alarm event:
 Event ID: {event.event_id}
 Machine: {event.machine_id} ({event.asset_id})
 Recording Timestamp: {event.original_timestamp}
 Operating Speed: {event.rpm:.1f} RPM
-Anomaly Score: {event.anomaly_score:.4f} (Threshold: 0.0)
-Vibration Features:
-- RMS: {event.extracted_features.get('RMS', 0.0):.4f} m/s²
-- Kurtosis: {event.extracted_features.get('Kurtosis', 0.0):.4f}
-- Crest Factor: {event.extracted_features.get('Crest_Factor', 0.0):.4f}
-- Peak-to-Peak: {event.extracted_features.get('Peak_to_Peak', 0.0):.4f} m/s²
+Model: {event.model_name} v{event.model_version}
+Anomaly Score: {event.anomaly_score:.4f} (Threshold: {event.threshold}; higher = more anomalous)
+Alarm severity assigned by the condition-assessment layer: {event.severity}
+Evidence (measured values; do not cite any number that is not here):
+{evidence_json}
 """
 
         try:
-            if has_gemini and (self.provider in ["auto", "gemini"]):
-                logger.info("Querying Gemini Maintenance Agent...")
+            if route == "gemini":
+                logger.info("EXTERNAL LLM ENABLED: querying Gemini.")
                 parsed = self._call_gemini(user_prompt)
                 source_label = "AI_AGENT_GEMINI"
-            elif has_openai and (self.provider in ["auto", "openai"]):
-                logger.info("Querying OpenAI Maintenance Agent...")
+            else:
+                logger.info("EXTERNAL LLM ENABLED: querying OpenAI.")
                 parsed = self._call_openai(user_prompt)
                 source_label = "AI_AGENT_OPENAI"
-            else:
-                return DeterministicFallbackEngine.generate_recommendation(event)
-                
+
+            # The LLM may not lower the priority below the alarm severity set by
+            # the deterministic condition-assessment layer.
+            llm_priority = str(parsed.get("recommended_priority", event.severity)).strip().upper()
+            if PRIORITY_RANK.get(llm_priority, -1) < PRIORITY_RANK[event.severity]:
+                llm_priority = event.severity
+            parsed["recommended_priority"] = llm_priority
+
             rec_id = f"rec_{uuid.uuid4().hex[:10]}"
             return MaintenanceRecommendation(
                 recommendation_id=rec_id,
                 event_id=event.event_id,
                 machine_id=event.machine_id,
                 source=source_label,
-                recommended_priority=str(parsed.get("recommended_priority", "MEDIUM")).strip().upper(),
+                recommended_priority=parsed["recommended_priority"],
                 summary=parsed.get("summary", "Anomaly detected. Inspection recommended."),
                 evidence_summary=parsed.get("evidence_summary", "Elevated vibration metrics observed."),
                 suggested_inspection_steps=parsed.get("suggested_inspection_steps", []),

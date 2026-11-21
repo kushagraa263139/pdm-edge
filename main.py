@@ -95,26 +95,22 @@ async def run_end_to_end_demo(num_recordings: int = 8):
             # never transmitted over OPC UA.
             db.set_ground_truth(rec.recording_id, rec.ground_truth_label)
             
-            feats = res["features"]
-            inf = res["inference"]
-            is_anomaly = res["is_anomaly"]
-            
-            print(f"  Extracted Features: RMS={feats['RMS']:.4f} m/s² | Kurtosis={feats['Kurtosis']:.4f} | Crest={feats['Crest_Factor']:.4f} | P2P={feats['Peak_to_Peak']:.4f}")
-            print(f"  ML Inference: Score={inf['anomaly_score']:.4f} (Threshold: 0.0) -> Condition: {inf['predicted_condition']}")
-            
-            if is_anomaly:
-                evt = res["event"]
-                rec_info = res["recommendation"]
-                print(f"  [ALARM] ANOMALY EVENT: {evt['event_id']} (Severity: {evt['severity']})")
-                if rec_info:
-                    generated_recommendation_id = rec_info["recommendation_id"]
-                    print(f"  [AGENT] Recommendation [{rec_info['recommended_priority']} via {rec_info['source']}]:")
-                    print(f"     Summary: {rec_info['summary']}")
-                    print(f"     Evidence: {rec_info['evidence_summary']}")
-                    print(f"     Inspection Steps: {len(rec_info['suggested_inspection_steps'])} steps suggested.")
+            if not res["success"]:
+                print(f"  [INVALID] {res['status']}: {res['error']}")
             else:
-                print("  [OK] Condition normal. Telemetry logged.")
-                
+                feats, inf = res["features"], res["inference"]
+                print(f"  Time-domain: RMS={feats['RMS']:.4f} m/s² | Kurtosis={feats['Kurtosis']:.4f}")
+                print(f"  PRIMARY {inf['model_name']} v{inf['model_version']}: score={inf['anomaly_score']:.4f} "
+                      f"(threshold {inf['threshold']:.3f}) -> {inf['predicted_condition']}")
+                for sh in res["shadow"]:
+                    print(f"  shadow  {sh['model_name']} v{sh['model_version']}: score={sh['score']:.4f} "
+                          f"(threshold {sh['threshold']:.3f}) -> {'ANOMALY' if sh['is_anomaly'] else 'NORMAL'}")
+            for t in res["alarm_transitions"]:
+                print(f"  [ALARM {t['transition']}] {t['alarm_id']} severity={t.get('severity')}")
+            rec_info = res.get("recommendation")
+            if rec_info:
+                print(f"  [AGENT] {rec_info['recommended_priority']} via {rec_info['source']}: {rec_info['summary']}")
+
             await asyncio.sleep(0.3)
             
         # 5. Human-in-the-Loop Approval Demo

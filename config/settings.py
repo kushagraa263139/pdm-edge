@@ -54,10 +54,25 @@ class Settings(BaseSettings):
     # LLM & Agent
     GEMINI_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
-    LLM_PROVIDER: str = "auto"  # auto, gemini, openai, fallback
+    # Offline-first: external LLMs are used only if EXTERNAL_LLM_ENABLED is true AND
+    # LLM_PROVIDER is explicitly "gemini" or "openai". Any other value = offline engine.
+    EXTERNAL_LLM_ENABLED: bool = False
+    LLM_PROVIDER: str = "offline"  # offline | gemini | openai
     LLM_MODEL_NAME: str = "gemini-2.5-flash"
     OPENAI_MODEL_NAME: str = "gpt-4o-mini"
     
+    # Alarm lifecycle (condition-assessment layer)
+    ALARM_OPEN_K: int = 2                 # open when >= K of the last N valid recordings are anomalous
+    ALARM_OPEN_N: int = 3
+    ALARM_CLEAR_CONSECUTIVE_NORMALS: int = 5   # resolve only after this many consecutive valid normals
+    SENSOR_ALARM_CONSECUTIVE_INVALID: int = 3  # data-quality alarm after this many invalid recordings
+    SENSOR_ALARM_CLEAR_CONSECUTIVE_VALID: int = 3
+
+    # Baseline management (envelope model)
+    BASELINE_MIN_RECORDINGS: int = 30     # SCA evaluation showed 20 is too few (V2-B)
+    BASELINE_MAX_OOF_FALSE_ALARM_RATE: float = 0.05
+    BASELINES_DIR: Path = BASE_DIR / "models" / "baselines"
+
     # Simulation Settings
     SIMULATION_INTERVAL_SEC: float = 2.0
     ACCELERATED_REPLAY: bool = True

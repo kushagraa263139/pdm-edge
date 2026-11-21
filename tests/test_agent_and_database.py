@@ -25,6 +25,7 @@ def test_deterministic_fallback_engine():
         original_timestamp="2022-01-07T03:00:16",
         rpm=1140.0,
         anomaly_score=0.25,
+        severity="HIGH",   # severity is now assigned by the alarm layer; the engine adopts it
         extracted_features={
             "RMS": 2.1,
             "Kurtosis": 3.7,

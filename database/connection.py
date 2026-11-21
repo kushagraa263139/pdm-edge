@@ -22,6 +22,153 @@ def get_db_connection(db_path: Path = settings.DATABASE_PATH) -> sqlite3.Connect
     return conn
 
 
+def _add_column(cursor, table: str, column: str, ddl: str) -> None:
+    cols = {r[1] for r in cursor.execute(f"PRAGMA table_info({table});").fetchall()}
+    if column not in cols:
+        cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl};")
+
+
+def _append_only(cursor, table: str) -> None:
+    cursor.executescript(f"""
+    CREATE TRIGGER IF NOT EXISTS trg_{table}_no_update BEFORE UPDATE ON {table}
+        BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS trg_{table}_no_delete BEFORE DELETE ON {table}
+        BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END;
+    """)
+
+
+def _upgrade_v2(cursor) -> None:
+    """Schema v2: multi-model inference (primary/shadow), alarms, maintenance, baselines, registry."""
+    # Inferences: role + variant (baseline version) so primary and shadow results and
+    # results under different baselines coexist; nothing is overwritten across versions.
+    _add_column(cursor, "inferences", "role", "TEXT DEFAULT 'PRIMARY'")
+    _add_column(cursor, "inferences", "variant", "TEXT DEFAULT ''")
+    _add_column(cursor, "inferences", "threshold", "REAL")
+    _add_column(cursor, "inferences", "severity", "TEXT")
+    _add_column(cursor, "inferences", "contract_version", "TEXT")
+    _add_column(cursor, "inferences", "details_json", "TEXT")
+    cursor.executescript("""
+    DELETE FROM inferences WHERE id NOT IN (
+        SELECT MAX(id) FROM inferences GROUP BY recording_id, model_name, model_version, variant
+    );
+    DROP INDEX IF EXISTS ux_inferences_rec_model;
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_inferences_rec_model_variant
+        ON inferences(recording_id, model_name, model_version, variant);
+    """)
+    _add_column(cursor, "anomaly_events", "alarm_id", "TEXT")
+    _add_column(cursor, "anomaly_events", "transition", "TEXT")
+    _add_column(cursor, "recommendations", "alarm_id", "TEXT")
+    _add_column(cursor, "recordings", "validation_status", "TEXT DEFAULT 'VALID'")
+
+    cursor.executescript("""
+    CREATE TABLE IF NOT EXISTS envelope_indicators (
+        recording_id TEXT NOT NULL,
+        contract_version TEXT NOT NULL,
+        indicators_json TEXT NOT NULL,
+        computed_at TEXT NOT NULL,
+        PRIMARY KEY (recording_id, contract_version)
+    );
+
+    CREATE TABLE IF NOT EXISTS alarms (
+        id TEXT PRIMARY KEY,
+        asset_id TEXT NOT NULL,
+        alarm_type TEXT NOT NULL,
+        state TEXT NOT NULL,                  -- OPEN | ACKNOWLEDGED | RESOLVED | CLOSED
+        severity TEXT NOT NULL,
+        max_severity TEXT NOT NULL,
+        model_name TEXT,
+        model_version TEXT,
+        opened_at TEXT NOT NULL,
+        first_recording_id TEXT NOT NULL,
+        first_measurement_ts TEXT,
+        last_recording_id TEXT,
+        last_measurement_ts TEXT,
+        n_observations INTEGER DEFAULT 0,
+        n_detections INTEGER DEFAULT 0,
+        consecutive_normals INTEGER DEFAULT 0,
+        reopen_count INTEGER DEFAULT 0,
+        peak_score REAL,
+        acknowledged_by TEXT,
+        acknowledged_at TEXT,
+        resolved_at TEXT,
+        closed_by TEXT,
+        closed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_alarms_state ON alarms(asset_id, alarm_type, state);
+
+    CREATE TABLE IF NOT EXISTS alarm_observations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        alarm_id TEXT NOT NULL,
+        recording_id TEXT NOT NULL,
+        measurement_ts TEXT,
+        score REAL,
+        is_anomaly INTEGER,
+        severity TEXT,
+        observed_at TEXT NOT NULL,
+        FOREIGN KEY (alarm_id) REFERENCES alarms(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS alarm_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        alarm_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,             -- OPENED | ESCALATED | ACKNOWLEDGED | RESOLVED | REOPENED | CLOSED
+        from_state TEXT,
+        to_state TEXT,
+        severity TEXT,
+        actor TEXT NOT NULL,
+        recording_id TEXT,
+        comment TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (alarm_id) REFERENCES alarms(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS maintenance_records (
+        id TEXT PRIMARY KEY,
+        asset_id TEXT NOT NULL,
+        maintenance_type TEXT NOT NULL,
+        description TEXT,
+        performed_at TEXT NOT NULL,           -- on the measurement timeline
+        status TEXT NOT NULL,                 -- REPORTED | VERIFIED
+        reported_by TEXT NOT NULL,
+        reported_at TEXT NOT NULL,
+        verified_by TEXT,
+        verified_at TEXT,
+        related_alarm_id TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS baseline_versions (
+        id TEXT PRIMARY KEY,
+        model_name TEXT NOT NULL,
+        asset_id TEXT NOT NULL,
+        status TEXT NOT NULL,                 -- CANDIDATE | REJECTED_QC | ACTIVE | RETIRED | DECLINED
+        artifact_path TEXT NOT NULL,
+        artifact_sha256 TEXT NOT NULL,
+        n_recordings INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        maintenance_id TEXT,
+        parent_version TEXT,
+        quality_json TEXT,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        approved_by TEXT,
+        approved_at TEXT
+    );
+
+    -- Generic append-only governance log for maintenance, baselines and model roles.
+    CREATE TABLE IF NOT EXISTS governance_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        entity_type TEXT NOT NULL,            -- MAINTENANCE | BASELINE | MODEL_ROLE
+        entity_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        details_json TEXT,
+        created_at TEXT NOT NULL
+    );
+    """)
+    for t in ("alarm_events", "alarm_observations", "governance_events"):
+        _append_only(cursor, t)
+
+
 def init_database(db_path: Path = settings.DATABASE_PATH):
     """Initializes tables and indexes for the industrial PDM system."""
     conn = get_db_connection(db_path)
@@ -131,23 +278,9 @@ def init_database(db_path: Path = settings.DATABASE_PATH):
     cursor.executescript(schema_sql)
 
     # --- Integrity upgrades (idempotent; also applied to pre-existing databases) ---
-    # One inference per (recording, model, version): replaying a recording re-scores
-    # the same physical measurement and must not create duplicate trend points.
-    cursor.executescript("""
-    DELETE FROM inferences WHERE id NOT IN (
-        SELECT MAX(id) FROM inferences GROUP BY recording_id, model_name, model_version
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_inferences_rec_model
-        ON inferences(recording_id, model_name, model_version);
-
-    -- Approvals are an append-only audit log: no row may be changed or removed.
-    CREATE TRIGGER IF NOT EXISTS trg_approvals_no_update
-        BEFORE UPDATE ON approvals
-        BEGIN SELECT RAISE(ABORT, 'approvals is append-only'); END;
-    CREATE TRIGGER IF NOT EXISTS trg_approvals_no_delete
-        BEFORE DELETE ON approvals
-        BEGIN SELECT RAISE(ABORT, 'approvals is append-only'); END;
-    """)
+    # Approvals are an append-only audit log: no row may be changed or removed.
+    _append_only(cursor, "approvals")
+    _upgrade_v2(cursor)
     conn.commit()
     conn.close()
     logger.info(f"Database schema initialized successfully at {db_path}")

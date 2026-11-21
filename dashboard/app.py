@@ -83,10 +83,10 @@ with col_btn1:
                 "sampling_rate": rec.sampling_rate,
                 "sample_count": len(rec.raw_data),
                 "raw_data": rec.raw_data,
-                "ground_truth_label": rec.ground_truth_label,
                 "data_quality": "GOOD"
             }
             res = processor.process_telemetry(telemetry)
+            db.set_ground_truth(rec.recording_id, rec.ground_truth_label)  # replay annotation only
             st.session_state["last_processed"] = res
             st.session_state["last_raw_signal"] = rec.raw_data
             st.rerun()
@@ -109,10 +109,10 @@ if st.sidebar.button("⏩ Run 5 Steps", use_container_width=True):
                 "sampling_rate": rec.sampling_rate,
                 "sample_count": len(rec.raw_data),
                 "raw_data": rec.raw_data,
-                "ground_truth_label": rec.ground_truth_label,
                 "data_quality": "GOOD"
             }
             res = processor.process_telemetry(telemetry)
+            db.set_ground_truth(rec.recording_id, rec.ground_truth_label)  # replay annotation only
             st.session_state["last_processed"] = res
             st.session_state["last_raw_signal"] = rec.raw_data
     st.rerun()

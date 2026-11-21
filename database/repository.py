@@ -112,35 +112,79 @@ class DatabaseRepository:
             )
         conn.close()
 
-    def save_inference(self, recording_id: str, inference: Dict[str, Any]):
-        """Saves ML inference output."""
+    def save_inference(self, recording_id: str, inference: Dict[str, Any], role: str = "PRIMARY", variant: str = ""):
+        """
+        Saves one model's inference for a recording. (recording, model, version, variant)
+        is unique: a replay re-scores the same measurement in place, while primary/shadow
+        models and different baseline versions keep separate rows.
+        """
+        details = inference.get("details")
         conn = get_db_connection(self.db_path)
         with conn:
             conn.execute(
                 """
                 INSERT INTO inferences (
                     recording_id, model_name, model_version, anomaly_score,
-                    prediction_code, is_anomaly, predicted_condition, inferred_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(recording_id, model_name, model_version) DO UPDATE SET
+                    prediction_code, is_anomaly, predicted_condition, inferred_at,
+                    role, variant, threshold, severity, contract_version, details_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(recording_id, model_name, model_version, variant) DO UPDATE SET
                     anomaly_score = excluded.anomaly_score,
                     prediction_code = excluded.prediction_code,
                     is_anomaly = excluded.is_anomaly,
                     predicted_condition = excluded.predicted_condition,
-                    inferred_at = excluded.inferred_at;
+                    inferred_at = excluded.inferred_at,
+                    role = excluded.role,
+                    threshold = excluded.threshold,
+                    severity = excluded.severity,
+                    contract_version = excluded.contract_version,
+                    details_json = excluded.details_json;
                 """,
                 (
                     recording_id,
                     inference["model_name"],
                     inference["model_version"],
-                    inference["anomaly_score"],
-                    inference["prediction_code"],
+                    inference.get("anomaly_score", inference.get("score")),
+                    inference.get("prediction_code", -1 if inference["is_anomaly"] else 1),
                     1 if inference["is_anomaly"] else 0,
-                    inference["predicted_condition"],
-                    utc_now_iso()
+                    inference.get("predicted_condition", "ANOMALY" if inference["is_anomaly"] else "NORMAL"),
+                    utc_now_iso(),
+                    role,
+                    variant,
+                    inference.get("threshold"),
+                    inference.get("severity"),
+                    inference.get("contract_version"),
+                    json.dumps(details, default=str) if details is not None else None,
                 )
             )
         conn.close()
+
+    def save_envelope_indicators(self, recording_id: str, contract_version: str, indicators: Dict[str, float]):
+        conn = get_db_connection(self.db_path)
+        with conn:
+            conn.execute(
+                """INSERT INTO envelope_indicators (recording_id, contract_version, indicators_json, computed_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(recording_id, contract_version) DO UPDATE SET
+                       indicators_json = excluded.indicators_json, computed_at = excluded.computed_at;""",
+                (recording_id, contract_version, json.dumps(indicators), utc_now_iso()),
+            )
+        conn.close()
+
+    def set_validation_status(self, recording_id: str, status: str):
+        conn = get_db_connection(self.db_path)
+        with conn:
+            conn.execute("UPDATE recordings SET validation_status = ? WHERE id = ?;", (status, recording_id))
+        conn.close()
+
+    def query(self, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
+        """Read-only helper for services in this package (SELECT only)."""
+        if not sql.lstrip().upper().startswith("SELECT"):
+            raise ValueError("query() is read-only")
+        conn = get_db_connection(self.db_path)
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        conn.close()
+        return rows
 
     def save_anomaly_event(self, event: AnomalyEvent):
         """Saves structured anomaly event."""
@@ -149,8 +193,9 @@ class DatabaseRepository:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO anomaly_events (
-                    id, recording_id, machine_id, severity, anomaly_score, evidence_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                    id, recording_id, machine_id, severity, anomaly_score, evidence_json, created_at,
+                    alarm_id, transition
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     event.event_id,
@@ -158,8 +203,10 @@ class DatabaseRepository:
                     event.machine_id,
                     event.severity,
                     event.anomaly_score,
-                    json.dumps(event.evidence),
-                    event.processing_timestamp
+                    json.dumps(event.evidence, default=str),
+                    event.processing_timestamp,
+                    event.alarm_id,
+                    event.transition,
                 )
             )
         conn.close()
@@ -173,8 +220,8 @@ class DatabaseRepository:
                 INSERT OR REPLACE INTO recommendations (
                     id, event_id, source, priority, summary, evidence_summary,
                     inspection_steps_json, uncertainty_and_limitations,
-                    requires_immediate_shutdown, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    requires_immediate_shutdown, status, created_at, alarm_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     rec.recommendation_id,
@@ -187,7 +234,8 @@ class DatabaseRepository:
                     rec.uncertainty_and_limitations,
                     1 if rec.requires_immediate_shutdown else 0,
                     rec.status,
-                    rec.created_at
+                    rec.created_at,
+                    rec.alarm_id,
                 )
             )
         conn.close()

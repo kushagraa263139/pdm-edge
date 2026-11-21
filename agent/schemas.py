@@ -31,6 +31,8 @@ class AnomalyEvent(BaseModel):
     data_quality_status: str = "GOOD"
     severity: Priority = "MEDIUM"
     evidence: Dict[str, Any] = Field(default_factory=dict)
+    alarm_id: Optional[str] = None
+    transition: Optional[str] = None   # OPENED | ESCALATED | REOPENED
 
 
 class MaintenanceRecommendation(BaseModel):
@@ -47,6 +49,7 @@ class MaintenanceRecommendation(BaseModel):
     requires_immediate_shutdown: bool = False
     status: RecommendationStatus = "PENDING"
     created_at: str = Field(default_factory=utc_now_iso)
+    alarm_id: Optional[str] = None
 
 
 class ApprovalDecision(BaseModel):
