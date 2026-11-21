@@ -1,0 +1,288 @@
+"""
+Database Repository for CRUD and Audit Operations
+"""
+
+import json
+from datetime import datetime
+from typing import List, Dict, Any, Optional
+import sqlite3
+from config.settings import settings
+from database.connection import get_db_connection, init_database
+from agent.schemas import AnomalyEvent, MaintenanceRecommendation, ApprovalDecision
+
+
+class DatabaseRepository:
+    """Encapsulates all database persistence and audit-trail operations."""
+
+    def __init__(self, db_path=settings.DATABASE_PATH):
+        self.db_path = db_path
+        init_database(self.db_path)
+        self.seed_machine()
+
+    def seed_machine(self):
+        """Seeds initial machine record if not already present."""
+        conn = get_db_connection(self.db_path)
+        with conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO machines (id, name, asset_type, bearing_model, rated_rpm, location)
+                VALUES (?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    settings.MACHINE_ID,
+                    settings.ASSET_NAME,
+                    settings.COMPONENT_NAME,
+                    settings.BEARING_DESIGNATION_PAPER,
+                    1150.0,
+                    "Industrial Feedwater Bay 01"
+                )
+            )
+        conn.close()
+
+    def save_recording(self, rec: Dict[str, Any]):
+        """Saves a recording record. Prevents duplicates using stable ID."""
+        conn = get_db_connection(self.db_path)
+        with conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO recordings (
+                    id, machine_id, original_timestamp, processed_at, rpm,
+                    sampling_rate, sample_count, ground_truth_label, data_quality
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    rec["recording_id"],
+                    settings.MACHINE_ID,
+                    rec["timestamp"],
+                    datetime.utcnow().isoformat(),
+                    rec["rpm"],
+                    rec.get("sampling_rate", 8192.0),
+                    rec.get("sample_count", 16384),
+                    rec.get("ground_truth_label", 0),
+                    rec.get("data_quality", "GOOD")
+                )
+            )
+        conn.close()
+
+    def save_features(self, recording_id: str, features: Dict[str, float]):
+        """Saves extracted feature set."""
+        conn = get_db_connection(self.db_path)
+        with conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO features (
+                    recording_id, rms, kurtosis, crest_factor, peak_to_peak,
+                    extraction_version, calculated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    recording_id,
+                    features["RMS"],
+                    features["Kurtosis"],
+                    features["Crest_Factor"],
+                    features["Peak_to_Peak"],
+                    settings.FEATURE_CONTRACT_VERSION,
+                    datetime.utcnow().isoformat()
+                )
+            )
+        conn.close()
+
+    def save_inference(self, recording_id: str, inference: Dict[str, Any]):
+        """Saves ML inference output."""
+        conn = get_db_connection(self.db_path)
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO inferences (
+                    recording_id, model_name, model_version, anomaly_score,
+                    prediction_code, is_anomaly, predicted_condition, inferred_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    recording_id,
+                    inference["model_name"],
+                    inference["model_version"],
+                    inference["anomaly_score"],
+                    inference["prediction_code"],
+                    1 if inference["is_anomaly"] else 0,
+                    inference["predicted_condition"],
+                    datetime.utcnow().isoformat()
+                )
+            )
+        conn.close()
+
+    def save_anomaly_event(self, event: AnomalyEvent):
+        """Saves structured anomaly event."""
+        conn = get_db_connection(self.db_path)
+        with conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO anomaly_events (
+                    id, recording_id, machine_id, severity, anomaly_score, evidence_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    event.event_id,
+                    event.recording_id,
+                    event.machine_id,
+                    event.severity,
+                    event.anomaly_score,
+                    json.dumps(event.evidence),
+                    event.processing_timestamp
+                )
+            )
+        conn.close()
+
+    def save_recommendation(self, rec: MaintenanceRecommendation):
+        """Saves AI maintenance recommendation."""
+        conn = get_db_connection(self.db_path)
+        with conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO recommendations (
+                    id, event_id, source, priority, summary, evidence_summary,
+                    inspection_steps_json, uncertainty_and_limitations,
+                    requires_immediate_shutdown, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    rec.recommendation_id,
+                    rec.event_id,
+                    rec.source,
+                    rec.recommended_priority,
+                    rec.summary,
+                    rec.evidence_summary,
+                    json.dumps(rec.suggested_inspection_steps),
+                    rec.uncertainty_and_limitations,
+                    1 if rec.requires_immediate_shutdown else 0,
+                    rec.status,
+                    rec.created_at
+                )
+            )
+        conn.close()
+
+    def save_approval(self, approval: ApprovalDecision):
+        """Records a human approval or rejection in the audit trail."""
+        conn = get_db_connection(self.db_path)
+        with conn:
+            # Insert audit record
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO approvals (
+                    id, recommendation_id, decision, reviewer, decision_timestamp,
+                    comments, revised_priority
+                ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    approval.approval_id,
+                    approval.recommendation_id,
+                    approval.decision,
+                    approval.reviewer,
+                    approval.decision_timestamp,
+                    approval.comments,
+                    approval.revised_priority
+                )
+            )
+            # Update recommendation status
+            conn.execute(
+                """
+                UPDATE recommendations
+                SET status = ?
+                WHERE id = ?;
+                """,
+                (approval.decision, approval.recommendation_id)
+            )
+        conn.close()
+
+    def get_pending_recommendations(self) -> List[Dict[str, Any]]:
+        """Fetches recommendations awaiting human approval."""
+        conn = get_db_connection(self.db_path)
+        rows = conn.execute(
+            """
+            SELECT r.*, e.recording_id, e.anomaly_score, rec.original_timestamp, rec.rpm
+            FROM recommendations r
+            JOIN anomaly_events e ON r.event_id = e.id
+            JOIN recordings rec ON e.recording_id = rec.id
+            WHERE r.status = 'PENDING'
+            ORDER BY r.created_at DESC;
+            """
+        ).fetchall()
+        result = [dict(row) for row in rows]
+        for item in result:
+            if "inspection_steps_json" in item and item["inspection_steps_json"]:
+                item["inspection_steps"] = json.loads(item["inspection_steps_json"])
+        conn.close()
+        return result
+
+    def get_all_recommendations(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """Fetches all recommendations with their approval status."""
+        conn = get_db_connection(self.db_path)
+        rows = conn.execute(
+            """
+            SELECT r.*, e.recording_id, e.anomaly_score, rec.original_timestamp, rec.rpm,
+                   a.reviewer, a.decision_timestamp as approval_time, a.comments as approval_comments
+            FROM recommendations r
+            JOIN anomaly_events e ON r.event_id = e.id
+            JOIN recordings rec ON e.recording_id = rec.id
+            LEFT JOIN approvals a ON r.id = a.recommendation_id
+            ORDER BY r.created_at DESC
+            LIMIT ?;
+            """,
+            (limit,)
+        ).fetchall()
+        result = [dict(row) for row in rows]
+        for item in result:
+            if "inspection_steps_json" in item and item["inspection_steps_json"]:
+                item["inspection_steps"] = json.loads(item["inspection_steps_json"])
+        conn.close()
+        return result
+
+    def get_recent_inferences(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """Fetches inference timeline for dashboard visualization."""
+        conn = get_db_connection(self.db_path)
+        rows = conn.execute(
+            """
+            SELECT inf.*, r.original_timestamp, r.rpm, r.ground_truth_label,
+                   f.rms, f.kurtosis, f.crest_factor, f.peak_to_peak
+            FROM inferences inf
+            JOIN recordings r ON inf.recording_id = r.id
+            LEFT JOIN features f ON inf.recording_id = f.recording_id
+            ORDER BY inf.inferred_at ASC
+            LIMIT ?;
+            """,
+            (limit,)
+        ).fetchall()
+        result = [dict(row) for row in rows]
+        conn.close()
+        return result
+
+    def get_latest_status(self) -> Optional[Dict[str, Any]]:
+        """Fetches the most recent processing status."""
+        conn = get_db_connection(self.db_path)
+        row = conn.execute(
+            """
+            SELECT inf.*, r.original_timestamp, r.rpm, r.ground_truth_label,
+                   f.rms, f.kurtosis, f.crest_factor, f.peak_to_peak
+            FROM inferences inf
+            JOIN recordings r ON inf.recording_id = r.id
+            LEFT JOIN features f ON inf.recording_id = f.recording_id
+            ORDER BY inf.id DESC
+            LIMIT 1;
+            """
+        ).fetchone()
+        res = dict(row) if row else None
+        conn.close()
+        return res
+
+    def log_system_message(self, component: str, level: str, message: str):
+        """Records system logs and errors."""
+        conn = get_db_connection(self.db_path)
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO system_logs (component, level, message)
+                VALUES (?, ?, ?);
+                """,
+                (component, level, message)
+            )
+        conn.close()
