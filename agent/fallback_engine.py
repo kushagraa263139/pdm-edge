@@ -5,6 +5,7 @@ Rule-based maintenance recommendation engine that guarantees full system
 operation when external LLM APIs are unreachable or unconfigured.
 """
 
+from config.clock import utc_now_iso
 from typing import List, Dict, Any
 from datetime import datetime
 import uuid
@@ -33,7 +34,7 @@ class DeterministicFallbackEngine:
             
         # 2. Formulate Evidence Summary
         evidence_lines = []
-        evidence_lines.append(f"Model Anomaly Score: {score:.4f} (Threshold: 0.0).")
+        evidence_lines.append(f"Model Anomaly Score: {score:.4f} (Threshold: {event.threshold}).")
         if kurt > 3.1:
             evidence_lines.append(
                 f"Kurtosis is elevated at {kurt:.2f} (Gaussian baseline ~3.0), indicating impulsive mechanical shocks."
@@ -58,9 +59,15 @@ class DeterministicFallbackEngine:
         ]
         
         # 4. Formulate Summary
+        if score > 0.22:
+            degree = "strongly"
+        elif score > 0.10:
+            degree = "moderately"
+        else:
+            degree = "marginally"
         summary = (
             f"Vibration anomaly detected on {event.machine_id} bearing (Score: {score:.4f}, Kurtosis: {kurt:.2f}). "
-            f"Vibration profile deviates significantly from post-replacement healthy baseline. "
+            f"Vibration profile deviates {degree} from the healthy baseline the model was trained on. "
             f"Recommended Action: Schedule a {priority.lower()}-priority non-intrusive mechanical inspection."
         )
         
@@ -86,5 +93,5 @@ class DeterministicFallbackEngine:
             uncertainty_and_limitations=uncertainty,
             requires_immediate_shutdown=False,
             status="PENDING",
-            created_at=datetime.utcnow().isoformat()
+            created_at=utc_now_iso()
         )

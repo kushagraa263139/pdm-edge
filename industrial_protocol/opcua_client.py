@@ -63,7 +63,13 @@ class IndustrialOPCUAClient:
                 self.node_sensor_health = await pump_node.get_child([f"{self.idx}:SensorHealth"])
                 self.node_data_quality = await pump_node.get_child([f"{self.idx}:DataQuality"])
                 self.node_vibration_payload = await pump_node.get_child([f"{self.idx}:VibrationPayload"])
-                
+                self.node_sequence = await pump_node.get_child([f"{self.idx}:SequenceNumber"])
+                self._data_nodes = [
+                    self.node_recording_id, self.node_timestamp, self.node_rpm,
+                    self.node_status, self.node_sampling_rate, self.node_sample_count,
+                    self.node_sensor_health, self.node_data_quality, self.node_vibration_payload,
+                ]
+
                 logger.info(f"Connected to OPC UA server at {self.endpoint}")
                 return
             except Exception as e:
@@ -80,29 +86,40 @@ class IndustrialOPCUAClient:
             self._is_connected = False
             logger.info("Disconnected from OPC UA server.")
 
-    async def read_telemetry(self) -> Dict[str, Any]:
+    async def read_telemetry(self, max_attempts: int = 10, retry_delay: float = 0.02) -> Dict[str, Any]:
         """
-        Read the latest telemetry packet and deserialize waveform payload.
+        Read one consistent telemetry snapshot and deserialize the waveform payload.
+
+        Uses the server's sequence lock: the counter is read before and after a single
+        batched Read of all data nodes; an odd counter (update in progress) or a change
+        between the two reads means the snapshot may be torn, so the read is retried.
         """
         if not self._is_connected:
             raise ConnectionError("Client is not connected to OPC UA server.")
-            
-        rec_id = await self.node_recording_id.read_value()
-        timestamp = await self.node_timestamp.read_value()
-        rpm = await self.node_rpm.read_value()
-        status = await self.node_status.read_value()
-        sampling_rate = await self.node_sampling_rate.read_value()
-        sample_count = await self.node_sample_count.read_value()
-        sensor_health = await self.node_sensor_health.read_value()
-        data_quality = await self.node_data_quality.read_value()
-        payload_bytes = await self.node_vibration_payload.read_value()
-        
+
+        for _ in range(max_attempts):
+            seq_before = await self.node_sequence.read_value()
+            if seq_before % 2 == 1:
+                await asyncio.sleep(retry_delay)
+                continue
+            values = await self.client.read_values(self._data_nodes)
+            seq_after = await self.node_sequence.read_value()
+            if seq_after == seq_before:
+                break
+            await asyncio.sleep(retry_delay)
+        else:
+            raise RuntimeError(f"Could not obtain a consistent OPC UA snapshot after {max_attempts} attempts.")
+
+        (rec_id, timestamp, rpm, status, sampling_rate, sample_count,
+         sensor_health, data_quality, payload_bytes) = values
+
         # Deserialization from ByteString
         raw_signal = np.empty(0, dtype=np.float64)
         if payload_bytes and len(payload_bytes) > 0:
             raw_signal = np.frombuffer(payload_bytes, dtype=np.float64)
             
         return {
+            "sequence_number": int(seq_before),
             "recording_id": str(rec_id),
             "timestamp": str(timestamp),
             "rpm": float(rpm),

@@ -8,16 +8,19 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(_PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",
         extra="ignore"
     )
 
     # Base paths
     BASE_DIR: Path = Path(__file__).resolve().parent.parent
-    DATASET_DIR: Path = BASE_DIR / "Dataset"
+    DATASET_DIR: Path = BASE_DIR / "dataset"
     TRAIN_MAT_PATH: Path = DATASET_DIR / "train.mat"
     TEST_MAT_PATH: Path = DATASET_DIR / "test.mat"
     MODELS_DIR: Path = BASE_DIR / "models"
@@ -52,7 +55,8 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
     LLM_PROVIDER: str = "auto"  # auto, gemini, openai, fallback
-    LLM_MODEL_NAME: str = "gemini-3.1-flash-lite"
+    LLM_MODEL_NAME: str = "gemini-2.5-flash"
+    OPENAI_MODEL_NAME: str = "gpt-4o-mini"
     
     # Simulation Settings
     SIMULATION_INTERVAL_SEC: float = 2.0

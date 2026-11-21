@@ -25,8 +25,8 @@ In heavy process industries (power generation, chemical refining, water distribu
 ## 2. Dataset Structure, Exploration & Scientific Limitations
 
 The system uses authentic industrial vibration data from Case 4:
-- **`Dataset/train.mat`:** 122 recordings (26 January 2022 to 25 May 2022). All healthy baseline operation (100% Label 0).
-- **`Dataset/test.mat`:** 107 recordings (25 September 2021 to 23 January 2022).
+- **`dataset/train.mat`:** 122 recordings (26 January 2022 to 25 May 2022). All healthy baseline operation (100% Label 0).
+- **`dataset/test.mat`:** 107 recordings (25 September 2021 to 23 January 2022).
   - 86 normal healthy recordings (Label 0).
   - 18 consecutive faulty recordings (Label 1, inner-ring fault episode from 07 to 23 January 2022).
   - 3 unverified recordings (Label -1, ambiguous non-zero RPM readings preserved separately).

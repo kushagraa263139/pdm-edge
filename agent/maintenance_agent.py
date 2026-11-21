@@ -8,6 +8,7 @@ with automatic fallback to the deterministic engineering engine.
 import os
 import json
 import logging
+from config.clock import utc_now_iso
 from typing import Optional, Dict, Any
 from datetime import datetime
 import uuid
@@ -74,7 +75,7 @@ class MaintenanceAgent:
         from openai import OpenAI
         client = OpenAI(api_key=self.openai_key)
         response = client.chat.completions.create(
-            model="gpt-4o-mini",
+            model=settings.OPENAI_MODEL_NAME,
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": prompt}
@@ -127,14 +128,14 @@ Vibration Features:
                 event_id=event.event_id,
                 machine_id=event.machine_id,
                 source=source_label,
-                recommended_priority=parsed.get("recommended_priority", "MEDIUM"),
+                recommended_priority=str(parsed.get("recommended_priority", "MEDIUM")).strip().upper(),
                 summary=parsed.get("summary", "Anomaly detected. Inspection recommended."),
                 evidence_summary=parsed.get("evidence_summary", "Elevated vibration metrics observed."),
                 suggested_inspection_steps=parsed.get("suggested_inspection_steps", []),
                 uncertainty_and_limitations=parsed.get("uncertainty_and_limitations", "Statistical anomaly flag requires physical inspection."),
                 requires_immediate_shutdown=bool(parsed.get("requires_immediate_shutdown", False)),
                 status="PENDING",
-                created_at=datetime.utcnow().isoformat()
+                created_at=utc_now_iso()
             )
         except Exception as e:
             logger.warning(f"LLM API query failed ({e}). Falling back to deterministic engine.")

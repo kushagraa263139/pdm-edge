@@ -386,7 +386,7 @@ This report documents the implementation, execution, and empirical evaluation of
 
 ## 2. Dataset Verification and Contract
 
-### Training File (`Dataset/train.mat`)
+### Training File (`dataset/train.mat`)
 - **Number of recordings:** 122
 - **Raw data dimensions:** 122 × 16,384 (float64)
 - **Sampling rate:** 8,192 Hz (Duration per recording: exactly 2.0 seconds)
@@ -394,7 +394,7 @@ This report documents the implementation, execution, and empirical evaluation of
 - **Recording timeline:** 26 January 2022 to 25 May 2022 (approx. 23 hours median interval)
 - **RPM Range:** 1,095.30 to 1,160.78 RPM
 
-### Testing File (`Dataset/test.mat`)
+### Testing File (`dataset/test.mat`)
 - **Number of recordings:** 107
 - **Raw data dimensions:** 107 × 16,384 (float64)
 - **Sampling rate:** 8,192 Hz (Duration per recording: exactly 2.0 seconds)
@@ -534,8 +534,8 @@ def main():
     print("=" * 70)
     
     # 1. Workspace setup
-    train_mat_path = os.path.join("Dataset", "train.mat")
-    test_mat_path = os.path.join("Dataset", "test.mat")
+    train_mat_path = os.path.join("dataset", "train.mat")
+    test_mat_path = os.path.join("dataset", "test.mat")
     models_dir = "models"
     outputs_dir = "outputs"
     os.makedirs(models_dir, exist_ok=True)

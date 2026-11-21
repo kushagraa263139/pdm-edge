@@ -19,7 +19,7 @@ class SensorSimulator:
     - 'chronological': complete chronological sequence of test data (Sep 2021 -> Jan 2022)
     - 'healthy_only': normal baseline recordings (Label 0)
     - 'faulty_only': verified fault recordings (Label 1)
-    - 'transition_demo': normal operations transitioning into the fault episode (index 85-95)
+    - 'transition_demo': normal operations transitioning into the fault episode (test indices 85-97: 4 normal days, then the first 9 fault-labelled days)
     """
 
     def __init__(self, dataset_loader: SCADatasetLoader, mode: str = "transition_demo"):
@@ -47,7 +47,7 @@ class SensorSimulator:
         elif self.mode == "faulty_only":
             self._recordings = [r for r in test_recs if r.ground_truth_label == 1]
         elif self.mode == "transition_demo":
-            # Select 4 normal recordings before fault (indices 85-88) followed by fault recordings (89-98)
+            # test[85:98] = indices 85..97: 4 normal (85-88) then 9 fault-labelled (89-97)
             self._recordings = test_recs[85:98]
         elif self.mode == "chronological":
             self._recordings = test_recs

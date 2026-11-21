@@ -132,5 +132,5 @@ def test_database_and_approval_workflow(temp_db):
     # Verify all recommendations list shows status ACCEPT
     all_recs = temp_db.get_all_recommendations()
     assert len(all_recs) == 1
-    assert all_recs[0]["status"] == "ACCEPT"
+    assert all_recs[0]["status"] == "ACCEPTED"
     assert all_recs[0]["reviewer"] == "Eng. TestReviewer"

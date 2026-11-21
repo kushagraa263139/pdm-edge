@@ -119,7 +119,7 @@ if st.sidebar.button("⏩ Run 5 Steps", use_container_width=True):
 
 st.sidebar.divider()
 st.sidebar.subheader("Reviewer Authentication")
-reviewer_name = st.sidebar.text_input("Reviewer Name / ID", value="Eng. Kushagra", help="Signatory for maintenance approvals")
+reviewer_name = st.sidebar.text_input("Reviewer Name / ID", value="", help="Signatory for maintenance approvals")
 
 st.sidebar.divider()
 st.sidebar.caption("System Architecture: Real Case 4 Replay → Edge Isolation Forest → LLM Maintenance Agent → SQLite Audit Trail")
@@ -220,16 +220,20 @@ if pending_recs:
                 
                 submitted = st.form_submit_button("Submit Final Decision", use_container_width=True)
                 if submitted:
-                    appr_obj = ApprovalDecision(
-                        approval_id=f"appr_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}",
-                        recommendation_id=rec["id"],
-                        decision=decision,
-                        reviewer=reviewer_name or "Engineer",
-                        comments=comments
-                    )
-                    db.save_approval(appr_obj)
-                    st.success(f"Decision recorded as {decision} by {reviewer_name}!")
-                    st.rerun()
+                    if not reviewer_name.strip():
+                        st.error("Enter your reviewer name / ID in the sidebar before signing a decision.")
+                    else:
+                        try:
+                            db.save_approval(ApprovalDecision(
+                                recommendation_id=rec["id"],
+                                decision=decision,
+                                reviewer=reviewer_name.strip(),
+                                comments=comments,
+                            ))
+                            st.success(f"Decision recorded as {decision} by {reviewer_name}.")
+                            st.rerun()
+                        except ValueError as exc:
+                            st.error(str(exc))
 else:
     st.info("✅ No pending maintenance approvals. The system is operating normally or all alerts have been reviewed.")
 

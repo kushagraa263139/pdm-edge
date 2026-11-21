@@ -81,7 +81,7 @@ async def run_end_to_end_demo(num_recordings: int = 8):
                 
             print("-" * 75)
             print(f"Step {step}/{num_recordings}: Publishing Recording '{rec.recording_id}'")
-            print(f"  Timestamp: {rec.timestamp} | RPM: {rec.rpm:.1f} | Ground Truth: {rec.ground_truth_label} (0=Normal, 1=Fault)")
+            print(f"  Timestamp: {rec.timestamp} | RPM: {rec.rpm:.1f} | Replay label (not sent to edge): {rec.ground_truth_label}")
             
             # Step A: Publish through OPC UA
             await server.publish_recording(rec)
@@ -91,6 +91,9 @@ async def run_end_to_end_demo(num_recordings: int = 8):
             
             # Step C: Edge Processor (Validation, Feature Extraction, Inference, Event, Agent)
             res = processor.process_telemetry(telemetry)
+            # Replay evaluation annotation: joined by recording id from the dataset,
+            # never transmitted over OPC UA.
+            db.set_ground_truth(rec.recording_id, rec.ground_truth_label)
             
             feats = res["features"]
             inf = res["inference"]
@@ -102,15 +105,15 @@ async def run_end_to_end_demo(num_recordings: int = 8):
             if is_anomaly:
                 evt = res["event"]
                 rec_info = res["recommendation"]
-                print(f"  🚨 ANOMALY EVENT TRIGGERED: {evt['event_id']} (Severity: {evt['severity']})")
+                print(f"  [ALARM] ANOMALY EVENT: {evt['event_id']} (Severity: {evt['severity']})")
                 if rec_info:
                     generated_recommendation_id = rec_info["recommendation_id"]
-                    print(f"  🤖 AI Agent Recommendation [{rec_info['recommended_priority']} via {rec_info['source']}]:")
+                    print(f"  [AGENT] Recommendation [{rec_info['recommended_priority']} via {rec_info['source']}]:")
                     print(f"     Summary: {rec_info['summary']}")
                     print(f"     Evidence: {rec_info['evidence_summary']}")
                     print(f"     Inspection Steps: {len(rec_info['suggested_inspection_steps'])} steps suggested.")
             else:
-                print("  ✅ Machine healthy. Telemetry logged to database.")
+                print("  [OK] Condition normal. Telemetry logged.")
                 
             await asyncio.sleep(0.3)
             
@@ -126,13 +129,12 @@ async def run_end_to_end_demo(num_recordings: int = 8):
             sample_rec = pending_recs[0]
             print(f"\nSimulating Maintenance Engineer Review for Recommendation #{sample_rec['id']}:")
             print(f"  Target Recording: {sample_rec['recording_id']} (Anomaly Score: {sample_rec['anomaly_score']:.4f})")
-            print(f"  Engineer Kushagra reviews findings and authorizes mechanical inspection...")
+            print(f"  [SIMULATED REVIEW] A scripted demo reviewer accepts the recommendation...")
             
             approval = ApprovalDecision(
-                approval_id=f"appr_{time.strftime('%Y%m%d%H%M%S')}",
                 recommendation_id=sample_rec["id"],
                 decision="ACCEPT",
-                reviewer="Eng. Kushagra",
+                reviewer="DEMO_SCRIPT (simulated reviewer)",
                 comments="High kurtosis and crest factor confirmed. Vibration technician dispatched with handheld probe."
             )
             db.save_approval(approval)

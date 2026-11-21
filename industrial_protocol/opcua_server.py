@@ -79,13 +79,11 @@ class IndustrialOPCUAServer:
             self.idx, "VibrationPayload", empty_payload, ua.VariantType.ByteString
         )
         
-        # Set variables as writable
-        for node in [
-            self.node_status, self.node_rpm, self.node_timestamp,
-            self.node_recording_id, self.node_sampling_rate, self.node_sample_count,
-            self.node_sensor_health, self.node_data_quality, self.node_vibration_payload
-        ]:
-            await node.set_writable()
+        # Snapshot sequence counter (see publish_recording). Read-only for clients.
+        self._sequence = 0
+        self.node_sequence = await pump_obj.add_variable(
+            self.idx, "SequenceNumber", ua.Variant(0, ua.VariantType.UInt32)
+        )
             
         logger.info(f"OPC UA Server initialized on {self.endpoint} (Namespace: {self.namespace_uri})")
 
@@ -111,12 +109,17 @@ class IndustrialOPCUAServer:
             
         raw_signal = recording.raw_data.astype(np.float64)
         payload_bytes = raw_signal.tobytes()
-        
-        # Determine status description
-        status_str = "NORMAL" if recording.ground_truth_label == 0 else (
-            "FAULT" if recording.ground_truth_label == 1 else "UNKNOWN"
-        )
-        
+
+        # Status describes the machine's operating state as a real sensor/PLC would
+        # know it (running vs stopped). Dataset ground-truth labels are NEVER put on
+        # the wire: a sensor cannot know whether its bearing is faulty.
+        status_str = "RUNNING" if float(recording.rpm) > 0.0 else "STOPPED"
+
+        # Sequence lock: odd value = update in progress, even = consistent snapshot.
+        # Clients read the counter before and after the data and retry on mismatch.
+        self._sequence += 1
+        await self.node_sequence.write_value(ua.Variant(self._sequence, ua.VariantType.UInt32))
+
         await self.node_status.write_value(status_str)
         await self.node_rpm.write_value(float(recording.rpm))
         await self.node_timestamp.write_value(str(recording.timestamp))
@@ -130,7 +133,10 @@ class IndustrialOPCUAServer:
         await self.node_vibration_payload.write_value(
             ua.Variant(payload_bytes, ua.VariantType.ByteString)
         )
-        
+
+        self._sequence += 1
+        await self.node_sequence.write_value(ua.Variant(self._sequence, ua.VariantType.UInt32))
+
         logger.debug(
             f"Published {recording.recording_id} to OPC UA (RPM: {recording.rpm:.1f}, "
             f"Samples: {len(raw_signal)}, Bytes: {len(payload_bytes)})"

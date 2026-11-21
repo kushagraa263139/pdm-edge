@@ -166,6 +166,6 @@ class EdgeProcessor:
             "features": features,
             "inference": inference,
             "is_anomaly": inference["is_anomaly"],
-            "event": event_obj.dict() if event_obj else None,
-            "recommendation": recommendation_obj.dict() if recommendation_obj else None
+            "event": event_obj.model_dump() if event_obj else None,
+            "recommendation": recommendation_obj.model_dump() if recommendation_obj else None
         }

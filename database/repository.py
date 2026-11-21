@@ -3,12 +3,20 @@ Database Repository for CRUD and Audit Operations
 """
 
 import json
+from config.clock import utc_now_iso
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 import sqlite3
 from config.settings import settings
 from database.connection import get_db_connection, init_database
 from agent.schemas import AnomalyEvent, MaintenanceRecommendation, ApprovalDecision
+
+
+DECISION_TO_STATUS = {
+    "ACCEPT": "ACCEPTED",
+    "REJECT": "REJECTED",
+    "REQUEST_REVISION": "REVISION_REQUESTED",
+}
 
 
 class DatabaseRepository:
@@ -45,22 +53,39 @@ class DatabaseRepository:
         with conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO recordings (
+                INSERT INTO recordings (
                     id, machine_id, original_timestamp, processed_at, rpm,
                     sampling_rate, sample_count, ground_truth_label, data_quality
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    processed_at = excluded.processed_at,
+                    rpm = excluded.rpm,
+                    sampling_rate = excluded.sampling_rate,
+                    sample_count = excluded.sample_count,
+                    data_quality = excluded.data_quality,
+                    ground_truth_label = COALESCE(excluded.ground_truth_label, recordings.ground_truth_label);
                 """,
                 (
                     rec["recording_id"],
                     settings.MACHINE_ID,
                     rec["timestamp"],
-                    datetime.utcnow().isoformat(),
+                    utc_now_iso(),
                     rec["rpm"],
                     rec.get("sampling_rate", 8192.0),
                     rec.get("sample_count", 16384),
-                    rec.get("ground_truth_label", 0),
+                    rec.get("ground_truth_label"),  # None for live / OPC UA data
                     rec.get("data_quality", "GOOD")
                 )
+            )
+        conn.close()
+
+    def set_ground_truth(self, recording_id: str, label: Optional[int]):
+        """Attach a replay evaluation label (from the dataset, not the sensor)."""
+        conn = get_db_connection(self.db_path)
+        with conn:
+            conn.execute(
+                "UPDATE recordings SET ground_truth_label = ? WHERE id = ?;",
+                (label, recording_id),
             )
         conn.close()
 
@@ -82,7 +107,7 @@ class DatabaseRepository:
                     features["Crest_Factor"],
                     features["Peak_to_Peak"],
                     settings.FEATURE_CONTRACT_VERSION,
-                    datetime.utcnow().isoformat()
+                    utc_now_iso()
                 )
             )
         conn.close()
@@ -96,7 +121,13 @@ class DatabaseRepository:
                 INSERT INTO inferences (
                     recording_id, model_name, model_version, anomaly_score,
                     prediction_code, is_anomaly, predicted_condition, inferred_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(recording_id, model_name, model_version) DO UPDATE SET
+                    anomaly_score = excluded.anomaly_score,
+                    prediction_code = excluded.prediction_code,
+                    is_anomaly = excluded.is_anomaly,
+                    predicted_condition = excluded.predicted_condition,
+                    inferred_at = excluded.inferred_at;
                 """,
                 (
                     recording_id,
@@ -106,7 +137,7 @@ class DatabaseRepository:
                     inference["prediction_code"],
                     1 if inference["is_anomaly"] else 0,
                     inference["predicted_condition"],
-                    datetime.utcnow().isoformat()
+                    utc_now_iso()
                 )
             )
         conn.close()
@@ -163,36 +194,49 @@ class DatabaseRepository:
 
     def save_approval(self, approval: ApprovalDecision):
         """Records a human approval or rejection in the audit trail."""
+        new_status = DECISION_TO_STATUS[approval.decision]
         conn = get_db_connection(self.db_path)
-        with conn:
-            # Insert audit record
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO approvals (
-                    id, recommendation_id, decision, reviewer, decision_timestamp,
-                    comments, revised_priority
-                ) VALUES (?, ?, ?, ?, ?, ?, ?);
-                """,
-                (
-                    approval.approval_id,
-                    approval.recommendation_id,
-                    approval.decision,
-                    approval.reviewer,
-                    approval.decision_timestamp,
-                    approval.comments,
-                    approval.revised_priority
+        try:
+            with conn:
+                row = conn.execute(
+                    "SELECT status FROM recommendations WHERE id = ?;", (approval.recommendation_id,)
+                ).fetchone()
+                if row is None:
+                    raise ValueError(f"Unknown recommendation {approval.recommendation_id}")
+                if row["status"] != "PENDING":
+                    raise ValueError(
+                        f"Recommendation {approval.recommendation_id} is already {row['status']}; "
+                        "decisions can only be recorded on PENDING recommendations."
+                    )
+                # Append-only audit record (plain INSERT: a duplicate id is an error, never an overwrite)
+                conn.execute(
+                    """
+                    INSERT INTO approvals (
+                        id, recommendation_id, decision, reviewer, decision_timestamp,
+                        comments, revised_priority
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        approval.approval_id,
+                        approval.recommendation_id,
+                        approval.decision,
+                        approval.reviewer,
+                        approval.decision_timestamp,
+                        approval.comments,
+                        approval.revised_priority
+                    )
                 )
-            )
-            # Update recommendation status
-            conn.execute(
-                """
-                UPDATE recommendations
-                SET status = ?
-                WHERE id = ?;
-                """,
-                (approval.decision, approval.recommendation_id)
-            )
-        conn.close()
+                # Update recommendation status
+                conn.execute(
+                    """
+                    UPDATE recommendations
+                    SET status = ?
+                    WHERE id = ?;
+                    """,
+                    (new_status, approval.recommendation_id)
+                )
+        finally:
+            conn.close()
 
     def get_pending_recommendations(self) -> List[Dict[str, Any]]:
         """Fetches recommendations awaiting human approval."""
@@ -224,7 +268,10 @@ class DatabaseRepository:
             FROM recommendations r
             JOIN anomaly_events e ON r.event_id = e.id
             JOIN recordings rec ON e.recording_id = rec.id
-            LEFT JOIN approvals a ON r.id = a.recommendation_id
+            LEFT JOIN approvals a ON a.id = (
+                SELECT a2.id FROM approvals a2 WHERE a2.recommendation_id = r.id
+                ORDER BY a2.decision_timestamp DESC LIMIT 1
+            )
             ORDER BY r.created_at DESC
             LIMIT ?;
             """,
@@ -247,12 +294,13 @@ class DatabaseRepository:
             FROM inferences inf
             JOIN recordings r ON inf.recording_id = r.id
             LEFT JOIN features f ON inf.recording_id = f.recording_id
-            ORDER BY inf.inferred_at ASC
+            ORDER BY inf.inferred_at DESC
             LIMIT ?;
             """,
             (limit,)
         ).fetchall()
-        result = [dict(row) for row in rows]
+        # Most recent N, returned oldest-first for plotting
+        result = [dict(row) for row in reversed(rows)]
         conn.close()
         return result
 
@@ -266,7 +314,7 @@ class DatabaseRepository:
             FROM inferences inf
             JOIN recordings r ON inf.recording_id = r.id
             LEFT JOIN features f ON inf.recording_id = f.recording_id
-            ORDER BY inf.id DESC
+            ORDER BY inf.inferred_at DESC
             LIMIT 1;
             """
         ).fetchone()

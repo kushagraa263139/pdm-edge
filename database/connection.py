@@ -46,7 +46,9 @@ def init_database(db_path: Path = settings.DATABASE_PATH):
         rpm REAL NOT NULL,
         sampling_rate REAL NOT NULL,
         sample_count INTEGER NOT NULL,
-        ground_truth_label INTEGER DEFAULT 0,
+        -- Replay-only evaluation annotation joined from the dataset by recording id.
+        -- NULL for live data. Never transmitted by the sensor/OPC UA layer.
+        ground_truth_label INTEGER,
         data_quality TEXT DEFAULT 'GOOD',
         FOREIGN KEY (machine_id) REFERENCES machines(id)
     );
@@ -127,6 +129,25 @@ def init_database(db_path: Path = settings.DATABASE_PATH):
     """
     
     cursor.executescript(schema_sql)
+
+    # --- Integrity upgrades (idempotent; also applied to pre-existing databases) ---
+    # One inference per (recording, model, version): replaying a recording re-scores
+    # the same physical measurement and must not create duplicate trend points.
+    cursor.executescript("""
+    DELETE FROM inferences WHERE id NOT IN (
+        SELECT MAX(id) FROM inferences GROUP BY recording_id, model_name, model_version
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_inferences_rec_model
+        ON inferences(recording_id, model_name, model_version);
+
+    -- Approvals are an append-only audit log: no row may be changed or removed.
+    CREATE TRIGGER IF NOT EXISTS trg_approvals_no_update
+        BEFORE UPDATE ON approvals
+        BEGIN SELECT RAISE(ABORT, 'approvals is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS trg_approvals_no_delete
+        BEFORE DELETE ON approvals
+        BEGIN SELECT RAISE(ABORT, 'approvals is append-only'); END;
+    """)
     conn.commit()
     conn.close()
     logger.info(f"Database schema initialized successfully at {db_path}")
