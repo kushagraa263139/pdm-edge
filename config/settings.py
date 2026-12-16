@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     # is true AND LLM_PROVIDER is explicitly "gemini" or "openai" AND its key is set.
     EXTERNAL_LLM_ENABLED: bool = False
     LLM_PROVIDER: str = "offline"
-    LLM_MODEL_NAME: str = "gemini-2.5-flash"
+    LLM_MODEL_NAME: str = "gemini-3.5-flash-lite"
     OPENAI_MODEL_NAME: str = "gpt-4o-mini"
     GEMINI_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
