@@ -14,6 +14,8 @@ export default function Live() {
   const { data: hist } = useLive<any[]>("/telemetry/history?limit=200", ["recording"]);
   const [err, setErr] = useState<string | null>(null);
   const [fault, setFault] = useState("NAN_VALUES");
+  const [showAdv, setShowAdv] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
 
   const call = async (path: string, body?: unknown) => {
     setErr(null);
@@ -25,18 +27,21 @@ export default function Live() {
   return (
     <div>
       <PageHeader kicker="Live monitoring" title="Vibration telemetry"
-        subtitle={lt?.data_source?.label ?? "Historical replay through the OPC UA simulator"}
-        actions={<Badge tone="violet">Historical replay · not a live physical sensor</Badge>} />
+        subtitle="Live replay stream from the OPC UA simulator and edge scoring pipeline." />
 
       <Panel title="Replay control" icon={Gauge}
-        subtitle={`${lt?.data_source?.measurement_period ?? ""}. The simulator publishes over OPC UA; the edge client acquires, validates and scores each snapshot.`}>
+        actions={
+          <Button size="sm" variant="ghost" onClick={() => setShowAdv((v) => !v)}>
+            {showAdv ? "Hide advanced" : "Advanced controls"}
+          </Button>
+        }>
         <div className="flex flex-wrap items-end gap-3">
           {rp?.running
             ? <Button icon={Pause} onClick={() => call("/runtime/stop")}>Pause replay</Button>
             : <Button variant="primary" icon={Play} onClick={() => call("/runtime/start")}>Start replay</Button>}
           <Button icon={SkipForward} onClick={() => call("/runtime/step")}>Publish one</Button>
-          <Button icon={RotateCcw} variant="ghost" onClick={() => call("/runtime/reset")}>Restart sequence</Button>
-          <Field label="Sequence">
+          <Button icon={RotateCcw} variant="ghost" onClick={() => call("/runtime/reset")}>Restart</Button>
+          <Field label="Record type">
             <Select value={rp?.mode ?? "chronological"} onChange={(e) => call("/runtime/config", { mode: e.target.value })}>
               <option value="chronological">Chronological (all 107)</option>
               <option value="transition_demo">Transition (normal → fault)</option>
@@ -46,28 +51,31 @@ export default function Live() {
           </Field>
           <Field label="Interval">
             <Select value={String(rp?.interval_s ?? 2)} onChange={(e) => call("/runtime/config", { interval_s: Number(e.target.value) })}>
-              {[0.5, 1, 2, 5, 10].map((s) => <option key={s} value={s}>{s} s per recording</option>)}
+              {[0.5, 1, 2, 5, 10].map((s) => <option key={s} value={s}>{s} s</option>)}
             </Select>
           </Field>
-          <div className="ml-auto flex items-end gap-2 rounded-lg border border-dashed border-warn/40 bg-warn/5 p-2">
-            <FlaskConical size={15} className="mb-2.5 text-warn" />
-            <Field label="Test fault injection">
-              <Select value={fault} onChange={(e) => setFault(e.target.value)}>
-                <option value="NAN_VALUES">NaN samples</option>
-                <option value="FLATLINE">Flat-line sensor</option>
-                <option value="SHORT_PAYLOAD">Short payload</option>
-                <option value="RPM_ZERO">RPM = 0</option>
-              </Select>
-            </Field>
-            <Button size="sm" onClick={() => call("/runtime/inject", { fault_type: fault, count: 1 })}>Inject next</Button>
-            <Button size="sm" onClick={() => call("/runtime/inject", { fault_type: fault, count: 3 })}>×3</Button>
+          <div className="ml-auto text-xs text-fg-muted">
+            Position <span className="font-mono text-fg">{rp?.position ?? "—"}/{rp?.total ?? "—"}</span>
+            {rp?.finished && <span className="ml-2 text-warn">end of record</span>}
           </div>
         </div>
-        <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-xs text-fg-muted">
-          <span>Position <span className="font-mono text-fg">{rp?.position ?? "—"}/{rp?.total ?? "—"}</span>{rp?.finished && <span className="ml-2 text-warn">end of historical record</span>}</span>
-          <span>Last published <span className="font-mono text-fg">{rp?.last_published?.recording_id ?? "—"}</span></span>
-          {rp?.pending_test_faults?.length > 0 && <span className="text-warn">Pending test faults: {rp.pending_test_faults.join(", ")}</span>}
-        </div>
+        {showAdv && (
+          <div className="mt-4 flex flex-wrap items-end gap-3 border-t border-ink-700/70 pt-3">
+            <div className="flex items-end gap-2 rounded-lg border border-dashed border-warn/40 bg-warn/5 p-2">
+              <FlaskConical size={15} className="mb-2.5 text-warn" />
+              <Field label="Test fault injection">
+                <Select value={fault} onChange={(e) => setFault(e.target.value)}>
+                  <option value="NAN_VALUES">NaN samples</option>
+                  <option value="FLATLINE">Flat-line sensor</option>
+                  <option value="SHORT_PAYLOAD">Short payload</option>
+                  <option value="RPM_ZERO">RPM = 0</option>
+                </Select>
+              </Field>
+              <Button size="sm" onClick={() => call("/runtime/inject", { fault_type: fault, count: 1 })}>Inject next</Button>
+              <Button size="sm" onClick={() => call("/runtime/inject", { fault_type: fault, count: 3 })}>×3</Button>
+            </div>
+          </div>
+        )}
         <ErrorNote error={err} />
       </Panel>
 
@@ -75,75 +83,72 @@ export default function Live() {
         <div className="mt-4"><Panel><div className="py-12 text-center text-sm text-fg-faint">Waiting for the first recording. Start the replay or publish one.</div></Panel></div>
       ) : (
         <>
-          <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_360px]">
+          <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_340px]">
             <Panel title="Waveform" icon={Waves}
-              subtitle={`${latest.recording_id} · ${latest.sample_count.toLocaleString()} samples @ ${latest.sampling_rate} Hz · min/max envelope of the demeaned signal`}>
+              subtitle={`${latest.recording_id} · ${latest.sample_count.toLocaleString()} samples @ ${latest.sampling_rate} Hz`}>
               {latest.waveform ? <Waveform w={latest.waveform} /> : <InvalidNote latest={latest} />}
             </Panel>
             <Panel title="Current recording" icon={Activity}>
               <div className="mb-3 flex flex-wrap items-center gap-2">
                 {latest.valid ? <Badge tone="ok" dot>Valid</Badge> : <Badge tone="crit" dot>{latest.validation_status}</Badge>}
-                {latest.test_injection && <Badge tone="warn">Test injection: {latest.test_injection}</Badge>}
-                <Badge tone="muted">OPC UA {latest.opcua_status}</Badge>
+                {latest.test_injection && <Badge tone="warn">Test: {latest.test_injection}</Badge>}
               </div>
               <KV items={[
-                ["Measured (original)", fmtTs(latest.measurement_ts)], ["Processed", ago(latest.processed_at)],
-                ["Shaft speed", `${fmtNum(latest.rpm, 1)} rpm`], ["Snapshot seq", latest.sequence_number],
-                ["Publish → scored", latest.latency_ms ? `${fmtNum(latest.latency_ms, 0)} ms` : "—"], ["Data quality", latest.data_quality],
+                ["Measured", fmtTs(latest.measurement_ts)],
+                ["Processed", ago(latest.processed_at)],
+                ["Shaft speed", `${fmtNum(latest.rpm, 1)} rpm`],
+                ["Quality", latest.data_quality],
               ]} />
-              {latest.features && (
-                <div className="mt-4 grid grid-cols-2 gap-2">
-                  {[["RMS", latest.features.RMS, "m/s²"], ["Kurtosis", latest.features.Kurtosis, ""], ["Crest factor", latest.features.Crest_Factor, ""],
-                    ["Peak-to-peak", latest.features.Peak_to_Peak, "m/s²"]].map(([k, v, u]) => (
-                    <div key={k as string} className="rounded-lg border border-ink-700 bg-ink-900/60 px-3 py-2">
-                      <div className="text-[10px] uppercase tracking-wider text-fg-faint">{k}</div>
-                      <div className="font-mono text-sm text-fg">{fmtNum(v as number, 3)} <span className="text-[11px] text-fg-faint">{u}</span></div>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {latest.primary && <ModelLine label="Primary" r={latest.primary} score={latest.primary.anomaly_score} />}
-              {latest.shadow?.map((s: any) => <ModelLine key={s.model_name} label="Shadow" r={s} score={s.score} />)}
+              {latest.primary && <ModelLine label="Health score" r={latest.primary} score={latest.primary.anomaly_score} />}
             </Panel>
           </div>
 
-          {latest.envelope_spectrum && (
-            <div className="mt-4">
-              <Panel title="Envelope spectrum" icon={Activity}
-                subtitle={`Band ${latest.envelope_spectrum.band_hz[0]}–${latest.envelope_spectrum.band_hz[1]} Hz (dominant band for the attributed order). Markers: defect orders ×1–3 at ${fmtNum(latest.envelope_spectrum.shaft_hz, 2)} Hz shaft speed.`}>
-                <Spectrum s={latest.envelope_spectrum} />
-              </Panel>
-            </div>
+          <div className="mt-4 flex justify-end">
+            <Button size="sm" variant="ghost" onClick={() => setShowDetails((v) => !v)}>
+              {showDetails ? "Hide signal & history details" : "Show signal & history details"}
+            </Button>
+          </div>
+
+          {showDetails && (
+            <>
+              {latest.envelope_spectrum && (
+                <div className="mt-4">
+                  <Panel title="Envelope spectrum" icon={Activity}
+                    subtitle={`Band ${latest.envelope_spectrum.band_hz[0]}–${latest.envelope_spectrum.band_hz[1]} Hz · shaft ${fmtNum(latest.envelope_spectrum.shaft_hz, 2)} Hz`}>
+                    <Spectrum s={latest.envelope_spectrum} />
+                  </Panel>
+                </div>
+              )}
+
+              <div className="mt-4 grid gap-4 xl:grid-cols-2">
+                <Panel title="Health indicators by fault order" icon={History}>
+                  {hist ? <HiTrend rows={hist} /> : <Spinner />}
+                </Panel>
+                <Panel title="Time-domain trend" icon={History}>
+                  {hist ? <TdTrend rows={hist} /> : <Spinner />}
+                </Panel>
+              </div>
+
+              <div className="mt-4">
+                <Panel title="Recent recordings" icon={History} pad={false}>
+                  <Table dense head={["Recording", "Measured", "RPM", "Validation", "Primary", "Order"]}>
+                    {(hist ?? []).slice(-20).reverse().map((r) => (
+                      <tr key={r.recording_id}>
+                        <Td mono>{r.recording_id}</Td>
+                        <Td mono>{fmtDate(r.original_timestamp)}</Td>
+                        <Td mono>{fmtNum(r.rpm, 0)}</Td>
+                        <Td><StateBadge s={r.validation_status === "VALID" ? "VERIFIED" : "FAILED"} /></Td>
+                        <Td mono>{r.primary ? <span className={r.primary.is_anomaly ? "text-crit" : "text-fg"}>{fmtNum(r.primary.score)}</span> : "—"}</Td>
+                        <Td>{r.primary?.is_anomaly ? r.primary?.attribution ?? "—" : "—"}</Td>
+                      </tr>
+                    ))}
+                  </Table>
+                </Panel>
+              </div>
+            </>
           )}
         </>
       )}
-
-      <div className="mt-4 grid gap-4 xl:grid-cols-2">
-        <Panel title="Health indicators by fault order" icon={History} subtitle="Robust z-score versus the active baseline (max over the filter bank)">
-          {hist ? <HiTrend rows={hist} /> : <Spinner />}
-        </Panel>
-        <Panel title="Time-domain trend" icon={History} subtitle="RMS and kurtosis per recording">
-          {hist ? <TdTrend rows={hist} /> : <Spinner />}
-        </Panel>
-      </div>
-
-      <div className="mt-4">
-        <Panel title="Recent recordings" icon={History} pad={false}>
-          <Table dense head={["Recording", "Measured", "RPM", "Validation", "Primary", "Shadow", "Order"]}>
-            {(hist ?? []).slice(-25).reverse().map((r) => (
-              <tr key={r.recording_id}>
-                <Td mono>{r.recording_id}</Td>
-                <Td mono>{fmtDate(r.original_timestamp)}</Td>
-                <Td mono>{fmtNum(r.rpm, 0)}</Td>
-                <Td><StateBadge s={r.validation_status === "VALID" ? "VERIFIED" : "FAILED"} /> {r.validation_status !== "VALID" && <span className="text-[11px] text-fg-faint">{r.validation_status}</span>}</Td>
-                <Td mono>{r.primary ? <span className={r.primary.is_anomaly ? "text-crit" : "text-fg"}>{fmtNum(r.primary.score)}</span> : "—"}</Td>
-                <Td mono>{r.shadow ? <span className={r.shadow.is_anomaly ? "text-warn" : "text-fg-muted"}>{fmtNum(r.shadow.score, 3)}</span> : "—"}</Td>
-                <Td>{r.primary?.is_anomaly ? r.primary?.attribution ?? "—" : "—"}</Td>
-              </tr>
-            ))}
-          </Table>
-        </Panel>
-      </div>
     </div>
   );
 }

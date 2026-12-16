@@ -1,54 +1,53 @@
-import { Activity, AlertTriangle, BellRing, Bot, CheckCircle2, ClipboardCheck, Cpu, Database, Radio, Waves } from "lucide-react";
+import { Activity, BellRing, Bot, ClipboardCheck, Database } from "lucide-react";
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import { C, Chart, axis, base } from "../components/Chart";
-import { Badge, Panel, PageHeader, SeverityBadge, Spinner, Stat, StateBadge, Table, Td, cx } from "../components/ui";
+import { Badge, Panel, PageHeader, SeverityBadge, Spinner, Stat, StateBadge, cx } from "../components/ui";
 import { useLive } from "../lib/events";
 import { MODEL_LABEL, ORDER_LABEL, ago, fmtDate, fmtNum, shortId } from "../lib/format";
 
 export default function Overview() {
   const { data: o } = useLive<any>("/overview", ["recording", "alarm", "agent_run", "recommendation", "governance", "status"]);
   const { data: hist } = useLive<any[]>("/telemetry/history?limit=160", ["recording"]);
-  const { data: models } = useLive<any>("/models", ["governance"]);
   const { data: recs } = useLive<any[]>("/recommendations", ["agent_run", "recommendation"]);
 
   if (!o) return <Spinner />;
   const latest = o.latest;
   const bearingAlarm = o.active_alarms.find((a: any) => a.alarm_type === "BEARING_CONDITION");
-  const sensorAlarm = o.active_alarms.find((a: any) => a.alarm_type === "SENSOR_DATA_QUALITY");
   const ratio = latest && latest.threshold > 0 ? latest.anomaly_score / latest.threshold : null;
   const condition = bearingAlarm && bearingAlarm.state !== "RESOLVED" ? "ALARM" : latest?.is_anomaly ? "WATCH" : latest ? "NORMAL" : "NO DATA";
   const condTone = condition === "ALARM" ? "crit" : condition === "WATCH" ? "warn" : condition === "NORMAL" ? "ok" : "muted";
   const count = (state: string, type = "BEARING_CONDITION") =>
     o.alarm_counts.filter((c: any) => c.state === state && c.alarm_type === type).reduce((s: number, c: any) => s + c.n, 0);
   const rt = o.runtime;
-  const v2 = models?.frozen_evaluation?.E_all?.["V2-A"];
+  const openRecs = (recs ?? []).filter((r) => ["PENDING", "REVISION_REQUESTED", "ACCEPTED"].includes(r.status)).slice(0, 5);
 
   return (
     <div>
-      <PageHeader kicker="Plant overview" title="PUMP_01 · Feedwater pump bearing"
-        subtitle="Condition summary from the edge pipeline. All values come from the backend database and the running pipeline." />
+      <PageHeader kicker="Plant overview" title="PUMP_01 · Feedwater pump"
+        subtitle="Real-time bearing condition, active alarms, and AI maintenance recommendations." />
 
-      <div className="grid gap-4 xl:grid-cols-[1.25fr_1fr]">
+      <div className="grid gap-4 xl:grid-cols-[1.4fr_1fr]">
         <HealthHero condition={condition} tone={condTone} latest={latest} ratio={ratio} alarm={bearingAlarm} rt={rt} />
-        <div className="grid grid-cols-2 gap-4">
-          <Stat label="Active bearing alarms" icon={BellRing} value={count("OPEN") + count("ACKNOWLEDGED")}
-            tone={count("OPEN") ? "crit" : "ok"} hint={`${count("OPEN")} unacknowledged · ${count("RESOLVED")} resolved`} />
-          <Stat label="Escalations" icon={AlertTriangle} value={o.escalation_events} tone={o.escalation_events ? "high" : undefined}
-            hint="Severity increases recorded" />
-          <Stat label="Recommendations pending" icon={ClipboardCheck} value={o.recommendations_pending}
-            tone={o.recommendations_pending ? "warn" : undefined} hint={`${o.recommendations_needing_review} flagged for engineer review`} />
+        <div className="grid gap-4 sm:grid-cols-3 xl:grid-cols-1">
+          <Stat label="Active alarms" icon={BellRing} value={count("OPEN") + count("ACKNOWLEDGED")}
+            tone={count("OPEN") ? "crit" : "ok"} hint={`${count("OPEN")} open · ${count("RESOLVED")} resolved`} />
+          <Stat label="Pending AI recommendations" icon={ClipboardCheck} value={o.recommendations_pending}
+            tone={o.recommendations_pending ? "warn" : undefined} hint={`${o.recommendations_needing_review} for engineer review`} />
           <Stat label="Recordings processed" icon={Database} value={o.recordings.n}
-            hint={`${o.recordings.valid ?? 0} valid · ${(o.recordings.n ?? 0) - (o.recordings.valid ?? 0)} rejected`} />
+            hint={`${o.recordings.valid ?? 0} valid`} />
         </div>
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[1.6fr_1fr]">
-        <Panel title="Primary health score" icon={Activity}
-          subtitle="Most recent processed recordings, by original measurement date. Dashed line: alarm threshold."
-          actions={<Link to="/live" className="text-xs text-brand hover:underline">Live monitoring →</Link>}>
+      <div className="mt-4">
+        <Panel title="Health score trend" icon={Activity}
+          subtitle="Dashed line marks the anomaly alarm threshold."
+          actions={<Link to="/live" className="text-xs text-brand hover:underline">Open Live →</Link>}>
           <ScoreTrend rows={hist ?? []} />
         </Panel>
+      </div>
+
+      <div className="mt-4 grid gap-4 xl:grid-cols-2">
         <Panel title="Active alarms" icon={BellRing} actions={<Link to="/alarms" className="text-xs text-brand hover:underline">All alarms →</Link>} pad={false}>
           <div className="divide-y divide-ink-700/60">
             {o.active_alarms.length === 0 && <div className="p-6 text-center text-sm text-fg-faint">No active alarms</div>}
@@ -68,24 +67,10 @@ export default function Overview() {
             ))}
           </div>
         </Panel>
-      </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-3">
-        <Panel title="Recent detections" icon={Waves} pad={false}>
-          <Table dense head={["Measured", "Score", "Order", "Severity"]} empty="No anomalous recordings yet">
-            {o.recent_detections.map((r: any) => (
-              <tr key={r.recording_id}>
-                <Td mono>{fmtDate(r.original_timestamp)}</Td>
-                <Td mono>{fmtNum(r.anomaly_score)} <span className="text-fg-faint">/ {fmtNum(r.threshold)}</span></Td>
-                <Td>{r.attribution ? <Badge tone="info">{r.attribution}</Badge> : "—"}</Td>
-                <Td><SeverityBadge s={r.severity} /></Td>
-              </tr>
-            ))}
-          </Table>
-        </Panel>
-        <Panel title="Maintenance recommendations" icon={Bot} actions={<Link to="/agent" className="text-xs text-brand hover:underline">Agent →</Link>} pad={false}>
+        <Panel title="AI recommendations" icon={Bot} actions={<Link to="/agent" className="text-xs text-brand hover:underline">AI Agent →</Link>} pad={false}>
           <div className="divide-y divide-ink-700/60">
-            {(recs ?? []).filter((r) => ["PENDING", "REVISION_REQUESTED", "ACCEPTED"].includes(r.status)).slice(0, 5).map((r) => (
+            {openRecs.map((r) => (
               <Link key={r.id} to={`/recommendations/${r.id}`} className="block px-4 py-3 transition hover:bg-ink-800/70">
                 <div className="flex items-center gap-2">
                   <SeverityBadge s={r.priority} /><StateBadge s={r.status} />
@@ -95,32 +80,9 @@ export default function Overview() {
                 <p className="mt-1.5 line-clamp-2 text-xs text-fg-muted">{r.summary}</p>
               </Link>
             ))}
-            {!(recs ?? []).some((r) => ["PENDING", "REVISION_REQUESTED", "ACCEPTED"].includes(r.status)) &&
-              <div className="p-6 text-center text-sm text-fg-faint">No open recommendations</div>}
+            {openRecs.length === 0 && <div className="p-6 text-center text-sm text-fg-faint">No open recommendations</div>}
           </div>
         </Panel>
-        <div className="grid gap-4">
-          <Panel title="System health" icon={Radio}>
-            <ul className="space-y-2.5 text-sm">
-              <HealthRow ok={rt.opcua.server_running} label="OPC UA simulator server" detail={rt.opcua.server_running ? "running" : "down"} />
-              <HealthRow ok={rt.opcua.client_connected} label="Edge OPC UA client" detail={rt.opcua.client_connected ? `seq ${rt.opcua.last_sequence ?? "—"}` : "disconnected"} />
-              <HealthRow ok={!sensorAlarm} label="Sensor data quality" detail={sensorAlarm ? `alarm ${sensorAlarm.state.toLowerCase()}` : "no alarm"} />
-              <HealthRow ok={rt.agent.failed === 0} label="Agent worker" detail={`${rt.agent.completed} runs · ${rt.agent.failed} failed`} />
-            </ul>
-          </Panel>
-          <Panel title="Primary model" icon={Cpu} actions={<Link to="/models" className="text-xs text-brand hover:underline">Models →</Link>}>
-            <div className="text-sm font-medium text-fg">{MODEL_LABEL[o.roles.primary] ?? o.roles.primary}</div>
-            <div className="text-xs text-fg-muted">Shadow: {o.roles.shadows.map((s: string) => MODEL_LABEL[s] ?? s).join(", ")}</div>
-            {v2 && (
-              <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-                <Mini label="Recall" value={fmtNum(v2.recall, 2)} />
-                <Mini label="Specificity" value={fmtNum(v2.specificity, 3)} />
-                <Mini label="False alarms" value={`${v2.FP}/${v2.FP + v2.TN}`} />
-              </div>
-            )}
-            <p className="mt-2 text-[11px] leading-snug text-fg-faint">Frozen evaluation on SCA Case 4: one fault episode, one bearing. Not proof of generalisation.</p>
-          </Panel>
-        </div>
       </div>
     </div>
   );
@@ -176,16 +138,6 @@ function Mini({ label, value, hint }: { label: string; value: string; hint?: str
       <div className="font-mono text-sm text-fg">{value}</div>
       {hint && <div className="text-[11px] text-fg-faint">{hint}</div>}
     </div>
-  );
-}
-
-function HealthRow({ ok, label, detail }: { ok: boolean; label: string; detail: string }) {
-  return (
-    <li className="flex items-center gap-2.5">
-      {ok ? <CheckCircle2 size={15} className="text-ok" /> : <AlertTriangle size={15} className="text-crit" />}
-      <span className="text-fg">{label}</span>
-      <span className="ml-auto text-xs text-fg-muted">{detail}</span>
-    </li>
   );
 }
 

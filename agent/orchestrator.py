@@ -240,6 +240,16 @@ class MaintenanceAgent:
         note = (f"Condition cleared after {ctx['alarm']['consecutive_normals']} consecutive normal recordings "
                 f"(trend {trend['direction']}). Alarm remains open for engineer closure; outstanding recommendation(s) "
                 f"still require a decision.")
+        if self.llm.route():
+            try:
+                t0 = time.perf_counter()
+                llm_note = self.llm.summarize_resolution({"alarm": ctx["alarm"], "trend": trend, "open_recommendations": len(open_recs)})
+                if llm_note:
+                    note = llm_note
+                    trace.step("DRAFT", f"AI_AGENT_{self.llm.route().upper()}", "External LLM summarized alarm resolution.",
+                               None, {"note": note}, ms=(time.perf_counter() - t0) * 1e3)
+            except Exception as e:
+                trace.step("DRAFT", "external_llm", f"External LLM resolution summary failed ({e}); using offline note.", ok=False)
         for r in open_recs:
             self._note(r["id"], note)
         trace.step("ACTION", "add_note", f"Added follow-up note to {len(open_recs)} recommendation(s).", None,

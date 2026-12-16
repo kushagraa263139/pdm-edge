@@ -1,19 +1,15 @@
-import { Activity, BellRing, Bot, Cpu, Gauge, LayoutDashboard, Menu, Server, ShieldCheck, UserRound, X } from "lucide-react";
+import { Activity, BellRing, Bot, Gauge, LayoutDashboard, Menu, UserRound, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { NavLink } from "react-router-dom";
 import { useEvents } from "../lib/events";
 import { useIdentity } from "../lib/identity";
-import { MODEL_LABEL } from "../lib/format";
 import { cx } from "./ui";
 
 const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
-  { to: "/live", label: "Live Monitoring", icon: Activity },
-  { to: "/models", label: "ML Monitoring", icon: Cpu },
+  { to: "/live", label: "Live", icon: Activity },
   { to: "/alarms", label: "Alarms", icon: BellRing },
-  { to: "/agent", label: "Maintenance Agent", icon: Bot },
-  { to: "/governance", label: "Governance", icon: ShieldCheck },
-  { to: "/system", label: "System", icon: Server },
+  { to: "/agent", label: "AI Agent", icon: Bot },
 ];
 
 function Dot({ ok, label }: { ok: boolean; label: string }) {
@@ -56,6 +52,11 @@ export function Layout({ children }: { children: ReactNode }) {
         <Brand />
         <div className="mt-6 flex-1">{nav}</div>
         <AssetCard status={status} />
+        <div className="mt-2 flex items-center justify-between px-2 text-[11px] text-fg-faint">
+          <NavLink to="/models" className="hover:text-fg-muted">Models</NavLink>
+          <NavLink to="/governance" className="hover:text-fg-muted">Governance</NavLink>
+          <NavLink to="/system" className="hover:text-fg-muted">System</NavLink>
+        </div>
       </aside>
 
       {open && (
@@ -70,17 +71,10 @@ export function Layout({ children }: { children: ReactNode }) {
       <div className="lg:pl-60">
         <header className="sticky top-0 z-20 flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-ink-700/70 bg-ink-900/85 px-4 py-2.5 backdrop-blur-md md:px-8">
           <button className="text-fg-muted lg:hidden" onClick={() => setOpen(true)} aria-label="Open navigation"><Menu size={18} /></button>
-          <span className="inline-flex items-center gap-2 rounded-md bg-violet/10 px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-violet ring-1 ring-inset ring-violet/25"
-            title={status?.data_source?.label}>
-            Historical replay · SCA Case 4
-          </span>
-          <Dot ok={connected} label={connected ? "Live stream" : "Backend unreachable"} />
-          <Dot ok={opcua} label={opcua ? "OPC UA connected" : "OPC UA down"} />
+          <Dot ok={connected} label={connected ? "Live" : "Disconnected"} />
+          <Dot ok={opcua} label={opcua ? "OPC UA" : "OPC UA down"} />
           <span className="hidden text-xs text-fg-muted sm:inline">
             Replay <span className={running ? "text-ok" : "text-fg-faint"}>{running ? "running" : "paused"}</span>
-          </span>
-          <span className="hidden text-xs text-fg-muted md:inline">
-            Primary <span className="text-fg">{MODEL_LABEL[status?.edge?.primary_model] ?? "—"}</span>
           </span>
           <div className="ml-auto flex items-center gap-2">
             <UserRound size={15} className={actor ? "text-brand" : "text-warn"} />
