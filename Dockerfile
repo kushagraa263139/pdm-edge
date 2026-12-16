@@ -20,6 +20,9 @@ RUN pip install --no-cache-dir -r requirements.txt -r requirements-llm.txt "scik
 COPY . .
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
+# Preserve CRLF line endings on the frozen baseline artifact so its SHA-256 matches pipeline_validation.json on Linux
+RUN python -c "import hashlib, pathlib; p = pathlib.Path('models/baselines/bl_initial_train.json'); p.write_bytes(p.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')); assert hashlib.sha256(p.read_bytes()).hexdigest() == '13d92a27f6d99f7c0bc56222d80e4218225e6b24cf6e3e057a2eaa86aa2ab43a'"
+
 RUN mkdir -p /app/outputs/demo
 
 EXPOSE 8000
