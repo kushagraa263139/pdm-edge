@@ -15,7 +15,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DATABASE_PATH=/app/outputs/demo/ui.db
 
 COPY requirements.txt requirements-llm.txt ./
-RUN pip install --no-cache-dir -r requirements.txt -r requirements-llm.txt
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-llm.txt "scikit-learn==1.9.1"
 
 COPY . .
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
